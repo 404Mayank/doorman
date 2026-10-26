@@ -23,7 +23,7 @@ Residual risks:
 
 | Piece | Role |
 |:---|:---|
-| Gate: `tool.check` hook on Bash | Denies what doorman can't serve; never asks |
+| Gate: `tool.check` hook on Bash | Denies what doorman can't serve; lets sudo-only commands skip the classifier; never asks |
 | Call tagger: `tool.call` hook on Bash | Gives each Bash run an ID, records the sudos found in it, and clears its approval when the run ends |
 | `sudo` shim, first on Claude's `PATH` | Gets approval before the real sudo runs, then execs it with `-A -k` |
 | askpass helper (`SUDO_ASKPASS`) | Gets the password from the mod for an approved, verified sudo |
@@ -53,7 +53,10 @@ A word containing `$`, `$(…)`, a backtick or a glob is dynamic. An unparsable 
 |:---|:---|:---|
 | `su`, `pkexec`, `run0` or `doas` in command position | anyone | deny: "cannot take a password here; use sudo" |
 | sudo | subagent or teammate (`agentId` set), or nobody to ask (`approver` absent) | deny: "only the main session can use sudo" |
-| sudo, unclear, or nothing | main loop with a person to ask | `next(e)`: the normal permission mode decides the rest of the command |
+| only sudo: every simple command is a sudo the classifier listed with all-static words (`sudo pacman -S foo`, `sudo a && sudo b`) | main loop with a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
+| anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), dynamic, unclear, or nothing | main loop with a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
+
+A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
 
 ## Call tagger (`tool.call`, Bash)
 
@@ -71,7 +74,7 @@ A word containing `$`, `$(…)`, a backtick or a glob is dynamic. An unparsable 
    - `ok`: exec the real sudo with `-A -k` added and `-n` removed. Same pid, so the helper's parent is the approved pid.
    - `deny <note>` or `timeout`: print `doorman: denied by user: <note>` or `doorman: approval timed out` to stderr and exit 1. The real sudo never runs, so PAM records no failure.
 
-## Approval (D17, D18)
+## Approval (D17, D18, D21)
 
 The first sudo request in a Bash run opens the prompt with:
 - the full Bash command;
@@ -79,6 +82,8 @@ The first sudo request in a Bash run opens the prompt with:
 - this sudo's argv.
 
 Approving covers the whole run. A later request in the same run is approved without a prompt only when its argv matches a sudo the classifier listed with all-static words. Anything else gets its own prompt (strict): a dynamic sudo, one the classifier didn't list (such as a sudo inside a script), or one with a different call ID.
+
+A deny or timeout covers the whole run too: every later sudo request in that run is denied without a prompt, with the same reason (D21).
 
 A request with an unknown or ended call ID is shown as unmatched and needs its own approval.
 

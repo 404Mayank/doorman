@@ -14,12 +14,13 @@
 
 Design stage: only docs exist, nothing is built.
 
-The design in [spec.md](./spec.md) is agreed (decisions D15–D20, 2026-10-27). Still open: D21, letting the gate skip the classifier for sudo-only commands (proposed in conversation, not yet recorded).
+The design in [spec.md](./spec.md) is agreed (decisions D15–D21, 2026-10-27).
 
 Checks still to run against the real thing:
 - Whether `PATH` set through `$.env.set` reaches Bash commands (D20).
 - Whether Claude Code shows the user the rewritten Bash command (with `DOORMAN_CALL`) or the original (D18).
 - Whether a sudo that skips the shim and is denied at the helper is recorded by `faillock`.
+- How often the auto-mode classifier blocks mixed commands that contain sudo (D21's cost).
 - Whether a doorman pane or `$.ui.ask` appears and can be answered in Remote Control.
 - Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
 - Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane.
