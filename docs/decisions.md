@@ -8,40 +8,24 @@
 |---|---|---|
 | D1 | Build as a **mod** (a plugin with a hooks module), not a classic shell-hook plugin | A mod can draw a pane with a text input inside the CLI and desktop app. A classic hook can only call an external dialog (zenity), which the user disliked. |
 | D2 | **Write doorman from scratch.** cc-askpass is a reference only (rules in [conventions.md](./conventions.md)). | User, 2026-10-27: cc-askpass was looked up only for comparison and didn't meet their needs. Replaces the earlier "trimmed fork" plan. |
-| D3 | Approval = the **native permission dialog**, from a `tool.check` hook returning `ask` | Auto mode can't skip a hook-made ask, and deny-with-note is built in. Should work in Remote Control **(unverified)**. Costs two steps: approve, then type the password. **Under review:** see P1. |
+| D3 | ~~Approval = the native permission dialog via a `tool.check` `ask`~~ **Replaced by D17.** | It cost two steps (approve, then type), and a deny at the password step can count as a failed login under pam_faillock ([gotchas](./gotchas.md#pam_faillock-locks-sudo-after-failed-attempts-verified-2026-10-27)). |
 | D4 | The password is typed **locally in the pane only**, never in an `AskUserQuestion` or Remote Control dialog | A dialog answer becomes part of the transcript the model reads, and its free-text field isn't masked. The mobile surface has no `Input` anyway ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). |
 | D5 | **Subagents are denied sudo by default.** An `allowSubagents` option may come later. | A background subagent has no one at the keyboard, and a surprise pane would steal keystrokes. |
 | D6 | `su`, `pkexec`, `run0` and `doas` are **denied with a redirect to `sudo`** | They can't take a password in the pane. |
-| D7 | Store nothing on disk. **No sudoers changes are required.** sudo's default credential timeout is acceptable. A custom timeout is fine only if it can change live from settings without being intrusive. | User, 2026-10-27: doorman must be plug and play. Replaces the earlier plan for a `timestamp_timeout=0` sudoers drop-in. |
+| D7 | By default, store nothing on disk (D16 is the opt-in exception). **No sudoers changes are required.** sudo's default credential timeout is acceptable. A custom timeout is fine only if it can change live from settings without being intrusive. | User, 2026-10-27: doorman must be plug and play. Replaces the earlier plan for a `timestamp_timeout=0` sudoers drop-in. |
 | D9 | Show the verified asker ("Asked by") and the Bash command it came from ("Claude ran") in the pane | Cheap, and it's the user's check against a program faking a prompt. |
 | D10 | **Linux only** for now | User: doesn't use macOS or Windows. |
 | D11 | **Plug and play:** installs as a plugin with no root or system setup | User: meant for others to install. |
 | D12 | **No system-prompt note and no required flags** (such as telling Claude to use `-A`): doorman intercepts on its own | User, 2026-10-27. |
 | D13 | A command that only mentions sudo (in a string, argument or commit message) **must not trigger** doorman. Detection must handle edge cases, not plain word matching. | User, 2026-10-27. Replaces the earlier "deliberately broad matching". |
-| D14 | Remote use: allow a sudo when it falls inside the credential window, and provide a way not to be asked again. The mechanism is still open (P3, P4). | User, 2026-10-27. |
-
-## Open
-
-- **D8: local ssh/git askpass.** Setting `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force` sends ssh key passphrases, ssh passwords and git HTTPS logins to the pane. Without it, those prompts fail because Claude's Bash has no tty. Costs:
-  - those prompts get no approval step;
-  - host-key "yes/no" and username prompts aren't secrets, so the pane would need an unmasked mode;
-  - it overrides an askpass the user may already have set up.
-
-  Proposed: leave it out of v1, maybe an opt-in setting later. Awaiting the user. The remote ssh relay is out of scope either way.
-
-## Proposed, awaiting the user (2026-10-27)
-
-- **P1: approve at the real sudo, not at the command text.** Approval happens when sudo calls the askpass helper. The mod reads the exact command from `/proc/<sudo pid>/cmdline` (effective uid 0, so it can't be faked) and shows one prompt: the command, the Bash command it came from, the password, Deny with a note, and a timeout. This replaces D3's two steps. The gate stops asking for sudo and only filters (P2). Open question: keep the native dialog in front of it as well?
-- **P2: classify by command position.** A pure `classify(command)` sits on our own tokenizer:
-  - it handles quotes, escapes, comments and heredocs;
-  - it looks only at the first word of each command, skipping `VAR=x` prefixes and keywords;
-  - it unwraps `env`, `command`, `exec`, `nohup`, `time`, `nice`, `timeout`, `stdbuf`, `setsid`, `xargs` and `find -exec`;
-  - it parses `sh -c`, `bash -c` and `eval` text again, recursively;
-  - it matches by basename (`/usr/bin/sudo`, `\sudo`, `sudoedit`).
-
-  sudo passes in the main loop and is denied for subagents or when `approver` is absent. The `su` family is denied. An unclear case passes, because the real sudo still reaches the prompt. A mere argument does nothing.
-- **P3: sudo shim on `PATH`.** A `sudo` shim runs the real sudo with `-A -k`. `-A` removes the dependence on `DISPLAY`. `-k` means sudo ignores its own cache, so every sudo reaches doorman. This meets D12 with no system-prompt note. It depends on `PATH` from `$.env.set` reaching Bash **(unverified)**. Fallback: rewrite the command in `tool.call`.
-- **P4: doorman's own password window.** The mod keeps the password in memory only, for `rememberMinutes` (default 5, 0 = type it every time), changeable live. You still approve every command, but inside the window it's one press. Remote: approve by button or `$.ui.ask` while the password is held. Otherwise deny with "password needed at the computer". Remembering is off when `ptrace_scope` is 0. Remembering across sessions isn't offered, because anything on disk can be read by Claude. Alternative: an opt-in keyring store with a warning.
+| D14 | Remote use: allow a sudo when it falls inside the credential window, and provide a way not to be asked again. Mechanism: D15–D18. | User, 2026-10-27. |
+| D8 | **No ssh/git askpass in v1** (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force`). doorman handles sudo only. The remote ssh relay is out of scope too. | User agreed, 2026-10-27. Costs of including it: those prompts get no approval step; host-key "yes/no" and username prompts would need an unmasked mode; it overrides an askpass the user may already have set up. |
+| D15 | **The password is remembered in memory only, by default:** the mod holds it for `rememberMinutes` (default 5, 0 = type it every time), and a settings change applies live. Every command is still approved, but inside the window approval is one press. Remote: approve by button or `$.ui.ask` while the password is held; otherwise deny with "password needed at the computer". Remembering is off when `ptrace_scope` is 0. | User agreed, 2026-10-27. Claude's Bash can't read the mod's memory under `ptrace_scope` ≥ 1, which is inferred: the docs don't say how the hooks worker runs. |
+| D16 | **Remembering across sessions is opt-in, with a warning shown** that Claude can read anything stored on disk. Off by default. Stored in the **Secret Service keyring through `secret-tool`** (NOT `$.store`). Where `secret-tool` or a Secret Service is missing, the option reports it's unavailable, with no plaintext fallback. | User agreed to opt-in, 2026-10-27, and left the store to whatever is more streamlined and safer for plug and play. The keyring is encrypted at rest and stays out of plaintext files and backups. `$.store` is a plain file under `~/.claude`. Claude can read both while the keyring is unlocked. |
+| D17 | **One doorman prompt, before the real sudo runs.** The `sudo` shim asks doorman first. A deny or timeout exits without running sudo. The gate never asks, it only denies what doorman can't serve. NOT Claude Code's dialog first and then the pane. | User chose this over the two-step option, 2026-10-27. Deciding before sudo runs keeps denies out of pam_faillock's failure count. |
+| D18 | **One approval per Bash run.** The first prompt lists every sudo the classifier found. A later sudo in the same run passes only when its argv matches a listed all-static sudo. A dynamic or unlisted sudo (such as one inside a script) gets its own prompt (strict, NOT loose). Each run is tagged in `tool.call` with `DOORMAN_CALL=<tool_use_id>`. | User agreed, 2026-10-27: a long command with several sudos shouldn't stop the user repeatedly. Strict, because a dynamic argument's value isn't known when the prompt is shown. |
+| D19 | **Classify by command position** with doorman's own tokenizer (details in [spec.md § Classifier](./spec.md#classifier)). An unclear case never denies. | Meets D13. Only a false deny really costs anything, and the real sudo still reaches doorman. |
+| D20 | **A `sudo` shim first on Claude's `PATH`** gets approval, then execs the real sudo with `-A -k` (`-n` removed) | Meets D12 with no system-prompt note: `-A` removes the dependence on `DISPLAY`, and `-k` stops sudo's cache from skipping doorman. Depends on `PATH` from `$.env.set` reaching Bash **(unverified)**; fallback is the `tool.call` rewrite. |
 
 ## Options considered
 

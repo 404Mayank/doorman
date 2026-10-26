@@ -2,7 +2,7 @@
 
 > Source of truth for doorman's behavior and security model. Why: [decisions.md](./decisions.md). Verified platform behavior: [gotchas.md](./gotchas.md).
 
-This is the 2026-10-25 design, updated for decisions agreed since. Proposals P1–P4 in [decisions.md](./decisions.md#proposed-awaiting-the-user-2026-10-27) would change the gate and the flow below. Revise this file when they're settled.
+Anything marked **(unverified)** is inferred and still to be tested ([DOCS.md § Current state](./DOCS.md#current-state)).
 
 ## Security model
 
@@ -10,53 +10,120 @@ Claude's Bash commands and every hook run as the user. Anything a hook can read,
 
 The Claude Code sandbox can't hide the password either. Commands that start with `sudo` always stay inside the sandbox, and sudo can't elevate from inside it. The sandbox isn't configured on the dev machine.
 
-So nothing that stores a password is a security boundary, and doorman stores nothing on disk. doorman is a consent and convenience system, not a lock.
+So nothing that stores a password is a security boundary. By default doorman holds the password in memory only (D15). Opt-in remembering across sessions (D16) stores it where Claude can read it, and the user is warned. doorman is a consent and convenience system, not a lock.
 
 Residual risks:
-- Any program running as the user can open the pane and receive what is typed, or fake a prompt. The verified "Asked by" line helps, but a program timed to imitate sudo can still spoof it.
-- The gate is pattern matching and can be bypassed by indirection. The pane is the real checkpoint.
-- sudo's credential cache can let a later sudo run without the pane (see the cache check in [DOCS.md](./DOCS.md#current-state)).
+- Any program running as the user can open the pane and receive what is typed, or fake a prompt. The verified asker line helps, but a program timed to imitate sudo can still spoof it.
+- A sudo that skips the shim (an absolute `/usr/bin/sudo`, or a script that resets `PATH`) still reaches the pane through `SUDO_ASKPASS` as long as `DISPLAY` is set. But a deny there happens at sudo's PAM step, so it can count as a failed login ([gotchas](./gotchas.md#pam_faillock-locks-sudo-after-failed-attempts-verified-2026-10-27)).
+- Once an approved sudo has authenticated, sudo's own credential cache lets another sudo in the same Bash run (only that run, [gotchas](./gotchas.md#sudos-credential-cache-stays-inside-one-bash-call-verified-2026-10-27)) skip the password. The shim passes `-k`, so only a sudo that skips the shim can use the cache.
+- A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
 - `su`, `doas` and polkit tools can't use the pane. On the dev machine, `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open hyprpolkitagent's dialog outside the CLI.
 
-## Gate (`tool.check` hook, tool `Bash`)
+## Pieces
 
-Pure function `classifyCommand(command) → 'sudo' | 'other-privilege' | null`, then:
+| Piece | Role |
+|:---|:---|
+| Gate: `tool.check` hook on Bash | Denies what doorman can't serve; never asks |
+| Call tagger: `tool.call` hook on Bash | Gives each Bash run an ID, records the sudos found in it, and clears its approval when the run ends |
+| `sudo` shim, first on Claude's `PATH` | Gets approval before the real sudo runs, then execs it with `-A -k` |
+| askpass helper (`SUDO_ASKPASS`) | Gets the password from the mod for an approved, verified sudo |
+| Listener | Owns the FIFO directory and passes requests between the shim, the helper and the mod |
+| Prompt pane | Shows the request; takes the password, or Approve, or Deny with a note |
 
-| Command runs (as a command, also `/usr/bin/sudo`) | Caller | Result |
-|---|---|---|
-| `sudo` | main loop (`agentId` absent) | `{ decision: 'ask', reason }`: the reason shows the command and says the password pane follows |
-| `su`, `pkexec`, `run0`, `doas` | main loop | `{ decision: 'deny', reason }`: "cannot take a password here; use sudo" |
-| any of the above | subagent or teammate (`agentId` set), or nobody to ask (`approver` absent) | `{ decision: 'deny', reason }`: "only the main session can use sudo" |
+## Session start
 
-- A command that only mentions sudo must not match (D13). Detection design: P2.
-- A script that calls sudo inside it isn't caught by the gate. The pane is the backstop, because every real sudo password request reaches it.
-- Per the API docs, a hook-made `ask` goes to a person, no classifier's allow settles it, and a saved whole-tool rule doesn't keep it.
+1. Start the listener. It creates `$XDG_RUNTIME_DIR/doorman/<session>-<claude pid>/`, mode 0700.
+2. Using `$.env.set`, prepend the shim's folder to `PATH`, and set `SUDO_ASKPASS` to the helper and `DOORMAN_DIR` to the FIFO folder. Whether `PATH` reaches Bash past Claude Code's shell snapshot is **(unverified)**. If it doesn't, the call tagger prefixes it instead.
+3. No system-prompt note (D12).
 
-## Password pane
+## Classifier
 
-Flow:
-1. The listener creates a FIFO directory, `$XDG_RUNTIME_DIR/doorman/<session>-<claude pid>`, mode 0700.
-2. The mod sets `SUDO_ASKPASS` and its own FIFO-directory variable for Claude's commands. sudo calls the helper without `-A` only while `DISPLAY` is set ([gotchas](./gotchas.md#sudo-and-askpass-sudo-1917p2-verified-2026-10-27)). How doorman ensures that without a system-prompt note (D12) is P3.
-3. sudo runs the helper. The helper writes `pid<TAB>prompt` to the request FIFO and waits on a reply FIFO.
-4. The mod verifies the asker: the parent is sudo with effective uid 0. It finds the Bash command Claude ran, draws the pane, and writes the answer to the reply FIFO.
+`classify(command)` is a pure function. It returns every privilege command it finds (`sudo`, or the `su` family), each with its argument words and whether they're static. Its own tokenizer works by command position (D19):
+- it handles quotes, escapes, comments and heredoc bodies;
+- it looks only at the first word of each command: after `;`, `&&`, `||`, `|`, `&`, `(`, `$(`, a backtick or a newline, skipping `VAR=x` prefixes and keywords such as `if`, `then`, `do` and `!`;
+- it unwraps `env`, `command`, `exec`, `nohup`, `time`, `nice`, `timeout`, `stdbuf`, `setsid`, `xargs` and `find -exec`;
+- it parses the text given to `sh -c`, `bash -c` and `eval` again, recursively;
+- it matches by basename, so `/usr/bin/sudo`, `\sudo` and `sudoedit` count as sudo.
 
-Features:
-- a request queue;
-- retry detection;
-- a masked input that shows bullets and rebuilds the real text, because `Input` has no mask prop;
-- a focus warning;
-- a narrow-terminal band with an "Open password prompt" button;
-- a slash command to reopen the pane.
+A word containing `$`, `$(…)`, a backtick or a glob is dynamic. An unparsable command classifies as "unclear", never as a deny.
 
-Out of scope: an ssh relay to remote hosts, macOS, Windows. Local ssh/git prompts are open (D8).
+## Gate (`tool.check`, Bash)
 
-## Reply protocol, timeout, deny
+| Classifier finds | Caller | Result |
+|:---|:---|:---|
+| `su`, `pkexec`, `run0` or `doas` in command position | anyone | deny: "cannot take a password here; use sudo" |
+| sudo | subagent or teammate (`agentId` set), or nobody to ask (`approver` absent) | deny: "only the main session can use sudo" |
+| sudo, unclear, or nothing | main loop with a person to ask | `next(e)`: the normal permission mode decides the rest of the command |
 
-1. **Status protocol.** The reply is two lines: a status (`ok` | `deny` | `timeout`), then a payload (the password, or a note). On `deny` or `timeout` the helper prints a message to stderr and exits 1. Claude reads it in the Bash result, for example `doorman: denied by user: <note>` or `doorman: approval timed out`. Verified: stderr passes through, and sudo doesn't retry.
-2. **Timeout.** Default 120 s, option `timeoutSeconds`. Use `$.clock.after` guarded by an answered flag. Don't cancel the timer ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)).
-3. **Deny-with-note.** A "Reason (optional)" input and a Deny button next to Cancel. The note travels through the status protocol.
-4. **Agent in the pane.** `tool.call` carries `agentId`. Record it with each Bash command, so the pane can say "by subagent X" if a request ever arrives from one.
+## Call tagger (`tool.call`, Bash)
+
+- Rewrites the command to run with `DOORMAN_CALL=<tool_use_id>` exported. Whether Claude Code's display shows the rewritten text or the original is **(unverified)**.
+- Records `{ id, command, sudos: classify(command), agentId }`, then awaits `next(e)`.
+- When the run ends, drops the record, the run's approval, and any password held only for that run.
+
+## Shim (`sudo`)
+
+1. Finds the real sudo: the next `sudo` on `PATH` after the shim's own folder.
+2. With no `DOORMAN_DIR` or `DOORMAN_CALL` (not started by a doorman-tagged Bash run), it execs the real sudo unchanged.
+3. Passes through, with no approval, invocations that never authenticate: `-k`, `-K`, `-V` and `-h` on their own.
+4. Sends the mod an approval request: its pid, `DOORMAN_CALL`, and its argv.
+5. Waits for the reply:
+   - `ok`: exec the real sudo with `-A -k` added and `-n` removed. Same pid, so the helper's parent is the approved pid.
+   - `deny <note>` or `timeout`: print `doorman: denied by user: <note>` or `doorman: approval timed out` to stderr and exit 1. The real sudo never runs, so PAM records no failure.
+
+## Approval (D17, D18)
+
+The first sudo request in a Bash run opens the prompt with:
+- the full Bash command;
+- every sudo the classifier found in it;
+- this sudo's argv.
+
+Approving covers the whole run. A later request in the same run is approved without a prompt only when its argv matches a sudo the classifier listed with all-static words. Anything else gets its own prompt (strict): a dynamic sudo, one the classifier didn't list (such as a sudo inside a script), or one with a different call ID.
+
+A request with an unknown or ended call ID is shown as unmatched and needs its own approval.
+
+## Password
+
+When the helper asks, the mod answers only if all of these hold:
+- the helper's parent is the real sudo, with effective uid 0;
+- that sudo's pid is an approved shim pid;
+- its call is still running.
+
+Where the password comes from:
+- typed in the prompt;
+- held for the current run, once an earlier sudo in it got the password;
+- held in memory for `rememberMinutes` (D15);
+- or, opted in, from cross-session storage (D16).
+
+Wrong password: sudo calls the helper again. doorman drops any held password, shows the prompt again with "wrong password" and the tries left, and gives no automatic answer. Before asking for a password, doorman checks `faillock --user $USER`. If the account is locked, it says so instead of collecting a password that would be rejected.
+
+## Prompt pane
+
+- **Shows:**
+  - the verified asker (sudo with effective uid 0);
+  - "Claude ran" (the Bash command);
+  - the sudos covered;
+  - the time left;
+  - "by subagent X" if a request ever arrives from one.
+- **Takes:**
+  - the password in a masked field, where Enter approves;
+  - or an Approve button while a password is held;
+  - a "Reason (optional)" field and a Deny button.
+- **Timeout:** `timeoutSeconds`. Use `$.clock.after` guarded by an answered flag, and don't cancel the timer ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)).
+- **Queue:** one request at a time, the rest queued.
+- **Narrow terminal:** a band with "Open password prompt" when the pane can't seat, plus a slash command to reopen it.
+- **Remote / mobile:** no `Input` there. Approve or deny by button, or through `$.ui.ask` with "Other" as the note, but only while a password is held. Otherwise deny with "password needed at the computer". Whether a mod pane or `$.ui.ask` reaches Remote Control is **(unverified)**.
 
 ## Options (`userConfig`)
 
-`timeoutSeconds` (default 120). Later: `allowSubagents` (default false). P4 would add `rememberMinutes`.
+| Option | Default | Meaning |
+|:---|:---|:---|
+| `timeoutSeconds` | 120 | Prompt timeout |
+| `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run |
+| `rememberAcrossSessions` | off | Store the password across sessions in the Secret Service keyring (`secret-tool`); turning it on shows the warning, and it reports unavailable without a keyring (D16) |
+
+All of them apply live. Later: `allowSubagents` (default off).
+
+## Out of scope
+
+ssh/git askpass and an ssh relay (D8), macOS, Windows, sudoers changes (D7).

@@ -14,9 +14,29 @@ Probe: a helper that logs `/proc/$PPID/status`, prints to stderr and exits 1, ru
 | When the helper exits 1 with no output, sudo prints `no password was provided` and stops after one helper call. It doesn't retry. | A deny doesn't bring the prompt back. |
 | The helper's parent is `sudo` with `Uid: <user> 0 0 0` (effective uid 0). | A process running as the user can't fake this, so it proves the request comes from the real sudo. |
 
+## sudo's credential cache stays inside one Bash call (verified 2026-10-27)
+
+- `sudo -A -v && sudo -n true` in a single `!` command succeeded: the cache works within one shell.
+- `sudo -n true` from a separate Bash call 9 s later failed with `a password is required`.
+- So one Bash run can't reuse a login from another run. Within a run it can, which is why the shim passes `-k`.
+
+## NOPASSWD rules skip askpass (verified 2026-10-27)
+
+The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them without a password). sudo runs those commands without calling the askpass helper. Only the shim's approval step (D17) sees them.
+
+## pam_faillock locks sudo after failed attempts (verified 2026-10-27)
+
+`/etc/pam.d/system-auth` uses `pam_faillock`, and `/etc/security/faillock.conf` is all defaults: lock after 3 failures within 15 min, for 10 min. These are pam_faillock's documented defaults, not read from a file. `faillock --user $USER` lists the failures without root.
+
+- A sudo whose askpass couldn't run ("no password was provided") was recorded as a failure (`SVC sudo`). So a doorman deny or timeout that ends in sudo's PAM step probably counts as a failed login too **(inferred from one record)**. Three of them would lock the user out of sudo everywhere for 10 min.
+- While the account is locked, the correct password is rejected with "Sorry, try again", and those attempts aren't recorded.
+- After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
+
+Consequence: a deny or timeout must end before sudo reaches PAM, which is why the shim gets approval first (D17).
+
 ## Machine facts (verified 2026-10-27)
 
-`kernel.yama.ptrace_scope` = 1: a process can't read the memory of a process that isn't its own child. `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1` are set in Claude's Bash. `SSH_ASKPASS` and `GIT_ASKPASS` are unset. `/usr/bin/zenity` is installed.
+`kernel.yama.ptrace_scope` = 1: a process can't read the memory of a process that isn't its own child. `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1` are set in Claude's Bash. `SSH_ASKPASS` and `GIT_ASKPASS` are unset. `/usr/bin/zenity` and `/usr/bin/secret-tool` are installed, and gnome-keyring provides `org.freedesktop.secrets`.
 
 ## Mod API (Claude Code 2.1.308 docs)
 
