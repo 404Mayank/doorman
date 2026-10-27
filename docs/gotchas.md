@@ -41,6 +41,8 @@ Consequence: a deny or timeout must end before sudo reaches PAM, which is why th
 ## Mod API (Claude Code 2.1.308 docs)
 
 - A hooks module may import only the plugin's own files, through `import` declarations. A module that uses `import()` doesn't load. It has no Node or DOM, and `claude-code` is types only at run time. So there are no npm packages: a shell tokenizer must be written or vendored as plugin files.
+- A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
+- Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes the skill's `types/claude-code.d.ts`.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
 - `InputProps` has no mask prop. A masked field has to show bullets and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.

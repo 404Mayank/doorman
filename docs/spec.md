@@ -24,7 +24,7 @@ Residual risks:
 | Piece | Role |
 |:---|:---|
 | Gate: `tool.check` hook on Bash | Denies what doorman can't serve; lets sudo-only commands skip the classifier; never asks |
-| Call tagger: `tool.call` hook on Bash | Gives each Bash run an ID, records the sudos found in it, and clears its approval when the run ends |
+| Call recorder: `tool.call` hook on Bash | Records each running Bash call and the sudos found in it, and clears its approval when the run ends |
 | `sudo` shim, first on Claude's `PATH` | Gets approval before the real sudo runs, then execs it with `-A -k` |
 | askpass helper (`SUDO_ASKPASS`) | Gets the password from the mod for an approved, verified sudo |
 | Listener | Owns the FIFO directory and passes requests between the shim, the helper and the mod |
@@ -33,7 +33,7 @@ Residual risks:
 ## Session start
 
 1. Start the listener. It creates `$XDG_RUNTIME_DIR/doorman/<session>-<claude pid>/`, mode 0700.
-2. Using `$.env.set`, prepend the shim's folder to `PATH`, and set `SUDO_ASKPASS` to the helper and `DOORMAN_DIR` to the FIFO folder. Whether `PATH` reaches Bash past Claude Code's shell snapshot is **(unverified)**. If it doesn't, the call tagger prefixes it instead.
+2. Using `$.env.set`, prepend the shim's folder to `PATH`, and set `SUDO_ASKPASS` to the helper and `DOORMAN_DIR` to the FIFO folder. Whether `PATH` reaches Bash past Claude Code's shell snapshot is **(unverified)**. If it doesn't, the fallback is a classic `SessionStart` hook writing to `CLAUDE_ENV_FILE`, which the spike tests.
 3. No system-prompt note (D12).
 
 ## Classifier
@@ -58,18 +58,18 @@ A word containing `$`, `$(…)`, a backtick or a glob is dynamic. An unparsable 
 
 A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
 
-## Call tagger (`tool.call`, Bash)
+## Call recorder (`tool.call`, Bash)
 
-- Rewrites the command to run with `DOORMAN_CALL=<tool_use_id>` exported. Whether Claude Code's display shows the rewritten text or the original is **(unverified)**.
+- Leaves the command unchanged (a rewrite would reach the permission dialog and rules, D18).
 - Records `{ id, command, sudos: classify(command), agentId }`, then awaits `next(e)`.
 - When the run ends, drops the record, the run's approval, and any password held only for that run.
 
 ## Shim (`sudo`)
 
 1. Finds the real sudo: the next `sudo` on `PATH` after the shim's own folder.
-2. With no `DOORMAN_DIR` or `DOORMAN_CALL` (not started by a doorman-tagged Bash run), it execs the real sudo unchanged.
+2. Finds its Bash run: walks `/proc` parents up to the shell whose parent is Claude Code (the run's top shell). With no `DOORMAN_DIR`, or no such ancestor (not started from Claude's Bash), it execs the real sudo unchanged.
 3. Passes through, with no approval, invocations that never authenticate: `-k`, `-K`, `-V` and `-h` on their own.
-4. Sends the mod an approval request: its pid, `DOORMAN_CALL`, and its argv.
+4. Sends the mod an approval request: its pid, the top shell's pid, and its argv. The mod matches the top shell's cmdline to a recorded Bash call.
 5. Waits for the reply:
    - `ok`: exec the real sudo with `-A -k` added and `-n` removed. Same pid, so the helper's parent is the approved pid.
    - `deny <note>` or `timeout`: print `doorman: denied by user: <note>` or `doorman: approval timed out` to stderr and exit 1. The real sudo never runs, so PAM records no failure.
@@ -81,11 +81,11 @@ The first sudo request in a Bash run opens the prompt with:
 - every sudo the classifier found in it;
 - this sudo's argv.
 
-Approving covers the whole run. A later request in the same run is approved without a prompt only when its argv matches a sudo the classifier listed with all-static words. Anything else gets its own prompt (strict): a dynamic sudo, one the classifier didn't list (such as a sudo inside a script), or one with a different call ID.
+Approving covers the whole run. A later request in the same run is approved without a prompt only when its argv matches a sudo the classifier listed with all-static words. Anything else gets its own prompt (strict): a dynamic sudo, one the classifier didn't list (such as a sudo inside a script), or one from a different run.
 
 A deny or timeout covers the whole run too: every later sudo request in that run is denied without a prompt, with the same reason (D21).
 
-A request with an unknown or ended call ID is shown as unmatched and needs its own approval.
+A request whose run can't be matched, or has ended, is shown as unmatched and needs its own approval.
 
 ## Password
 
