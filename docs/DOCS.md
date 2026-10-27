@@ -12,7 +12,9 @@
 
 ## Current state
 
-Build steps 1–3 are done: scaffold, classifier (a strict recognizer since 2026-10-28, D19), gate and the Bash-call recorder. End-to-end check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it. D21 stays off (`IS_ARMED` in `hooks/register.ts`) until the listener and shim exist. Next: build step 4 (listener, shim, helper).
+Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and M1 of the approval path: listener, shim, askpass helper, broker and prompt pane. In M1, `CAN_EXEC` in `hooks/register.ts` is false, so Approve still answers with a note and no real sudo runs. Next: M1 live checks through "term use", then M2 (password entry, remembering, the lockout check). The build plan is in the session's plan file; § Approval and § Password in spec.md describe the target.
+
+Gate check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it.
 
 The design in [spec.md](./spec.md) is agreed (decisions D15–D22).
 
@@ -43,8 +45,12 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 |:---|:---|:---|
 | Change what counts as sudo, or as sudo-only | spec.md § Classifier, decisions.md D19, D21 | `hooks/classify.ts`, `tests/classify.test.ts` |
 | Change what the gate denies or allows | spec.md § Gate | `hooks/gate.ts`, `tests/gate.test.ts` |
+| Change how a sudo request is approved | spec.md § Approval, § Verification | `hooks/broker.ts`, `tests/broker.test.ts`; wiring in `hooks/register.ts`, `tests/register.test.tsx` |
+| Change what the shim does with sudo's options | spec.md § Shim | `hooks/shim-plan.ts`, `hooks/sudo-options.ts`, `tests/shim.test.ts` |
+| Change the request protocol or the scripts | spec.md § Request protocol | `bin/`, `tests/shell/run.sh` |
+| Change the prompt pane or band | spec.md § Prompt pane | `hooks/pane.tsx`, `types/index.d.ts` |
 | Add or wire a hook | spec.md § Pieces | `hooks/register.ts` |
-| Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`; `tsc` through a scratch tsconfig until the mod has loaded once |
+| Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `tsc` through a scratch tsconfig until the mod has loaded once |
 
 ## Key code
 
@@ -52,7 +58,14 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 |:---|:---|:---|
 | `classify` | `hooks/classify.ts` | Strict recognizer: privilege commands found, `isSudoOnly` |
 | `decideBefore`, `decideAfter` | `hooks/gate.ts` | The gate's pure decisions |
-| `register` | `hooks/register.ts` | Wires `tool.check` and the `tool.call` recorder; `IS_ARMED` switches D21 |
+| `register` | `hooks/register.ts` | Wires everything: env, the listener, request verification, the gate, the recorder, the pane actions. `CAN_EXEC` switches M2 on |
+| `planShim` | `hooks/shim-plan.ts` | What the shim does with sudo's arguments |
+| `parseSudoArgs` | `hooks/sudo-options.ts` | sudo's option parser, shared by the classifier and the shim plan |
+| `topShell`, `isRealSudo` | `hooks/procs.ts` | `/proc` readers over an injected `read` |
+| `evalText`, `matchRun` | `hooks/runs.ts` | Bash call matching from the top shell's cmdline |
+| broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`) | `hooks/broker.ts` | The approval state machine |
+| `registerUi` | `hooks/pane.tsx` | The prompt pane and the band |
+| shim, helper, listener, reply | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-lib.sh` | POSIX sh relays |
 
 ## The docs
 

@@ -27,6 +27,7 @@ setup() {
 #!/bin/sh
 printf 'REAL'
 for arg do printf ' [%s]' "$arg"; done
+[ -n "${SUDO_ASKPASS:-}" ] && printf ' askpass=%s' "${SUDO_ASKPASS##*/}"
 printf '\n'
 FAKE
   chmod +x "$tmp/real/sudo"
@@ -63,7 +64,7 @@ run_cases() {
   $SH "$bin/sudo" -n -u root true >"$tmp/o" 2>&1 &
   respond 'exec 0\n'
   wait $!
-  [ "$(cat "$tmp/o")" = 'REAL [-A] [-k] [-u] [root] [true]' ]
+  [ "$(cat "$tmp/o")" = 'REAL [-A] [-k] [-u] [root] [true] askpass=doorman-askpass' ]
   check 'exec drops the listed words and adds -A -k' $?
   [ "$last_type" = approve ]
   check 'the request names its type' $?
@@ -80,14 +81,14 @@ run_cases() {
   check 'the argv is readable from /proc' $?
   printf 'exec\n' | $SH "$bin/doorman-reply" "$DOORMAN_DIR/$3"
   wait $shim
-  [ "$(cat "$tmp/o")" = 'REAL [-A] [-k] [a b]' ]
+  [ "$(cat "$tmp/o")" = 'REAL [-A] [-k] [a b] askpass=doorman-askpass' ]
   check 'exec with no drops keeps words with spaces' $?
 
   # Arguments with newlines survive the rebuild.
   $SH "$bin/sudo" -n "$(printf 'x\ny')" >"$tmp/o" 2>&1 &
   respond 'exec 0\n'
   wait $!
-  [ "$(cat "$tmp/o")" = "$(printf 'REAL [-A] [-k] [x\ny]')" ]
+  [ "$(cat "$tmp/o")" = "$(printf 'REAL [-A] [-k] [x\ny] askpass=doorman-askpass')" ]
   check 'arguments with newlines survive' $?
 
   # Nothing the shim leaves behind holds its output open: a reader of the pipe
@@ -97,7 +98,7 @@ run_cases() {
   start=$(date +%s)
   piped=$(DOORMAN_WAIT=5 $SH "$bin/sudo" true)
   wait $responder
-  [ "$piped" = 'REAL [-A] [-k] [true]' ] && [ $(($(date +%s) - start)) -le 2 ]
+  [ "$piped" = 'REAL [-A] [-k] [true] askpass=doorman-askpass' ] && [ $(($(date +%s) - start)) -le 2 ]
   check 'the output pipe closes when sudo is done' $?
 
   # pass runs the real sudo unchanged.
@@ -125,7 +126,7 @@ run_cases() {
   respond 'exec\n'
   respond 'exec\n'
   wait $jobs
-  [ "$(cat "$tmp/o1" "$tmp/o2" "$tmp/o3" | sort)" = "$(printf 'REAL [-A] [-k] [job1]\nREAL [-A] [-k] [job2]\nREAL [-A] [-k] [job3]')" ]
+  [ "$(cat "$tmp/o1" "$tmp/o2" "$tmp/o3" | sort)" = "$(printf 'REAL [-A] [-k] [job1] askpass=doorman-askpass\nREAL [-A] [-k] [job2] askpass=doorman-askpass\nREAL [-A] [-k] [job3] askpass=doorman-askpass')" ]
   check 'concurrent requests each get their own answer' $?
 
   # The askpass helper prints the password on ok, and fails on deny.

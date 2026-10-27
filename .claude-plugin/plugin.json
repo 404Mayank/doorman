@@ -2,5 +2,8 @@
   "name": "doorman",
   "version": "0.1.0",
   "description": "Approve each sudo Claude runs; type the password in a pane the model never sees",
-  "author": { "name": "Mayank" }
+  "author": {
+    "name": "Mayank"
+  },
+  "types": "./types/index.d.ts"
 }

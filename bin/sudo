@@ -39,7 +39,9 @@ case $DOORMAN_STATUS in
       esac
       index=$((index + 1))
     done
-    exec "$real" -A -k "$@"
+    # SUDO_ASKPASS only for this sudo: a sudo that skips the shim keeps failing with
+    # "a terminal is required", before PAM, instead of costing a faillock strike.
+    SUDO_ASKPASS=$here/doorman-askpass exec "$real" -A -k "$@"
     ;;
   *)
     printf '%s\n' "${DOORMAN_NOTE:-doorman: sudo was not run}" >&2
