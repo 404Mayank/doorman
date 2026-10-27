@@ -33,7 +33,7 @@ Planned build order:
    - `echo "sudo"`, `ls /usr/bin/su`, heredocs, comments;
    - `su`/`pkexec`/`run0`/`doas`;
    - dynamic arguments.
-3. The gate and the call tagger, with subagent and no-approver cases.
+3. The gate and the call recorder, with subagent and no-approver cases.
 4. The listener, the shim and the helper, with their request and reply protocol.
 5. The prompt pane: approval per run, password, deny with a note, timeout, remembering, the faillock check.
 6. `claude plugin validate`, `tsc -p`, `claude plugin test`.
