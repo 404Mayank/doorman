@@ -17,8 +17,8 @@ Build step 1 (scaffold) is done: the plugin validates, type-checks and runs its 
 The design in [spec.md](./spec.md) is agreed (decisions D15–D21, 2026-10-27).
 
 Checks still to run against the real thing:
-- Whether `PATH` set through `$.env.set` reaches Bash commands (D20).
-- Whether process ancestry identifies the Bash run, including for parallel and `run_in_background` calls (D18).
+- Whether matching a top shell's cmdline to the recorded Bash call is reliable (D18). Distinct shell pids per call are verified.
+- How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
 - Whether a sudo that skips the shim and is denied at the helper is recorded by `faillock`.
 - How often the auto-mode classifier blocks mixed commands that contain sudo (D21's cost).
 - Whether a doorman pane or `$.ui.ask` appears and can be answered in Remote Control.

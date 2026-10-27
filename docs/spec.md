@@ -33,7 +33,7 @@ Residual risks:
 ## Session start
 
 1. Start the listener. It creates `$XDG_RUNTIME_DIR/doorman/<session>-<claude pid>/`, mode 0700.
-2. Using `$.env.set`, prepend the shim's folder to `PATH`, and set `SUDO_ASKPASS` to the helper and `DOORMAN_DIR` to the FIFO folder. Whether `PATH` reaches Bash past Claude Code's shell snapshot is **(unverified)**. If it doesn't, the fallback is a classic `SessionStart` hook writing to `CLAUDE_ENV_FILE`, which the spike tests.
+2. Using `$.env.set`, prepend the shim's folder to `PATH`, and set `SUDO_ASKPASS` to the helper and `DOORMAN_DIR` to the FIFO folder. `PATH` set this way reaches every Bash call (verified 2026-10-28).
 3. No system-prompt note (D12).
 
 ## Classifier
@@ -52,7 +52,7 @@ A word containing `$`, `$(…)`, a backtick or a glob is dynamic. An unparsable 
 | Classifier finds | Caller | Result |
 |:---|:---|:---|
 | `su`, `pkexec`, `run0` or `doas` in command position | anyone | deny: "cannot take a password here; use sudo" |
-| sudo | subagent or teammate (`agentId` set), or nobody to ask (`approver` absent) | deny: "only the main session can use sudo" |
+| sudo | subagent or teammate (`agentId` set), or `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: "only the main session can use sudo" |
 | only sudo: every simple command is a sudo the classifier listed with all-static words (`sudo pacman -S foo`, `sudo a && sudo b`) | main loop with a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
 | anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), dynamic, unclear, or nothing | main loop with a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
 

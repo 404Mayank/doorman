@@ -34,6 +34,15 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 
 Consequence: a deny or timeout must end before sudo reaches PAM, which is why the shim gets approval first (D17).
 
+## Live spike (verified 2026-10-28, Claude Code 2.1.311, terminal)
+
+Run with `claude --plugin-dir <repo>` in a second terminal session.
+
+- **`PATH` reaches Bash.** A `PATH` prepended with `$.env.set` in `session.start` comes first in every Bash call, in a fresh session, after `/clear` and after `/reload-plugins`. The shell snapshot doesn't contain it, so Claude Code applies its own `PATH` after sourcing the snapshot. The result doesn't depend on timing.
+- **Process tree.** Every Bash call, including parallel calls and `run_in_background`, runs in its own top shell, and that shell's parent is the `claude` process. A `$.process.run` child's parent is the same `claude` process, so the listener learns Claude Code's pid from `$PPID`.
+- **`tool.check` in a terminal.** The input is `{ approver: 'person' }`, with no `agentId`, `ceiling` or `isReadOnly`. In auto mode, `next(e)` resolves to `{ decision: 'ask', reason }` with no `rule`, `hook`, `setting` or `plugin`, before the auto-mode classifier decides. So D21's plain-mode-ask test matches. Manual mode gives the same verdict and then shows the dialog.
+- **Reloads.** After `/clear` and `/reload-plugins` the new module code ran, but no `session.start` log line appeared **(unverified whether `session.start` reran)**. The env set earlier stayed. The listener must not rely on module variables surviving a reload.
+
 ## Machine facts (verified 2026-10-27)
 
 `kernel.yama.ptrace_scope` = 1: a process can't read the memory of a process that isn't its own child. `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1` are set in Claude's Bash. `SSH_ASKPASS` and `GIT_ASKPASS` are unset. `/usr/bin/zenity` and `/usr/bin/secret-tool` are installed, and gnome-keyring provides `org.freedesktop.secrets`.
@@ -47,7 +56,7 @@ Consequence: a deny or timeout must end before sudo reaches PAM, which is why th
 - `InputProps` has no mask prop. A masked field has to show bullets and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
-- `$.env.set` changes the environment of every Bash child started afterwards. Whether a `PATH` set this way survives Claude Code's shell snapshot is **(unverified)**.
+- `$.env.set` changes the environment of every Bash child started afterwards, and returns `{}` on success.
 - `$.ui.ask` uses the engine's AskUserQuestion dialog. It rejects when dismissed and under `-p`.
 - `$.process.run` and `spawn` take an argv with no shell. There is no socket API.
 - The module's own variables reset on every hot reload. `$.state` lasts for the session and `$.store` across sessions. `$.store` is on disk, so Claude can read it.
