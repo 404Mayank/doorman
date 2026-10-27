@@ -46,11 +46,13 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - **`PATH` reaches Bash.** A `PATH` prepended with `$.env.set` in `session.start` comes first in every Bash call, in a fresh session, after `/clear` and after `/reload-plugins`. The shell snapshot doesn't contain it, so Claude Code applies its own `PATH` after sourcing the snapshot. The result doesn't depend on timing.
 - **Process tree.** Every Bash call, including parallel calls and `run_in_background`, runs in its own top shell, and that shell's parent is the `claude` process. A `$.process.run` child's parent is the same `claude` process, so the listener learns Claude Code's pid from `$PPID`.
 - **`tool.check` in a terminal.** The input is `{ approver: 'person' }`, with no `agentId`, `ceiling` or `isReadOnly`. In auto mode, `next(e)` resolves to `{ decision: 'ask', reason }` with no `rule`, `hook`, `setting` or `plugin`, before the auto-mode classifier decides. So D21's plain-mode-ask test matches. Manual mode gives the same verdict and then shows the dialog.
-- **Reloads.** After `/clear` and `/reload-plugins` the new module code ran, but no `session.start` log line appeared **(unverified whether `session.start` reran)**. The env set earlier stayed. The listener must not rely on module variables surviving a reload.
+- **Reloads.** `/reload-plugins` and `/clear` don't rerun `session.start` while the module is unchanged (verified 2026-10-28; an env counter stayed at 1). The one rerun seen came with a hot reload after a file in the `--plugin-dir` folder changed **(inferred from timing)**. So a listener spawned in `session.start` lives as long as the module. Env set by an earlier run stays.
+- **`/proc` from the mod.** `$.fs.read` reads `/proc/<pid>/status` and `cmdline`. `$.fs.list('/proc/<pid>/fd')` lists fds, and `$.fs.stat(<fd>, { resolve: true }).realPath` gives the target: a FIFO a child holds shows as its path. `$.fs.stat` on a FIFO answers `kind: "other"`. `$XDG_RUNTIME_DIR` is listable. None of these asked for permission (verified 2026-10-28).
 
 ## zsh in Claude's Bash (verified 2026-10-28)
 
-- Claude's zsh snapshot (`~/.claude/shell-snapshots/snapshot-zsh-*.sh`) sets `extendedglob` and `nullglob`. So `#`, `^` and `~` are glob operators inside words, and `/(#qe:'cmd':)` runs `cmd`.
+- Claude's zsh snapshot (`~/.claude/shell-snapshots/snapshot-zsh-*.sh`) sets `extendedglob` and `nullglob`. But the Bash tool's wrapper runs `setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL` before it evals the command, so Claude's commands run with them off. The classifier rejects those characters anyway.
+- **The Bash call's top shell** has argv `[/usr/bin/zsh, -c, "<preamble> && eval '<command>' && pwd -P >| /tmp/claude-…-cwd"]`. Each `'` in the command is written as `'"'"'`. `evalText` in `hooks/runs.ts` reads this form.
 - A command made only of redirects still acts: `> f <<'EOF'` runs `$NULLCMD` (`cat`) and writes the heredoc to `f`, and `< f` runs `$READNULLCMD`.
 - `{ a } always { b }` runs `b` after `a`, and a lone `}` closes a group anywhere on the line.
 - `=cmd` expansion fires after a leading empty quote: `sudo ''=bash` passes `/usr/bin/bash` to sudo. bash keeps it literal.
@@ -70,6 +72,8 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
 - `$.env.set` changes the environment of every Bash child started afterwards, and returns `{}` on success.
+- **Other plugins can see the password.** `$.process.run` raises a `process.run` event carrying `init.stdin`, and pane typing raises `ui.input` with its `value`. A hook in another installed plugin can read both (from the types).
+- **Test kit.** A test's own `$` has no `fs` or `process`. Hooks a test registers do answer the plugin's calls: `on('fs.read' | 'fs.list' | 'fs.stat' | 'process.run' | 'env.get' | 'env.set', …)` answering `{ value }`, and `process.spawn` as an async generator. `mock.env(on, …)` didn't answer `$.env.get` in a `session.start` test (unverified why); direct `env.get` and `env.set` hooks work.
 - `$.ui.ask` uses the engine's AskUserQuestion dialog. It rejects when dismissed and under `-p`.
 - `$.process.run` and `spawn` take an argv with no shell. There is no socket API.
 - The module's own variables reset on every hot reload. `$.state` lasts for the session and `$.store` across sessions. `$.store` is on disk, so Claude can read it.
