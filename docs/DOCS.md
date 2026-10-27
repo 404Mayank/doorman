@@ -12,7 +12,18 @@
 
 ## Current state
 
-Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and M1 of the approval path: listener, shim, askpass helper, broker and prompt pane. In M1, `CAN_EXEC` in `hooks/register.ts` is false, so Approve still answers with a note and no real sudo runs. Next: M1 live checks through "term use", then M2 (password entry, remembering, the lockout check). The build plan is in the session's plan file; § Approval and § Password in spec.md describe the target.
+Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and M1 of the approval path: listener, shim, askpass helper, broker and prompt pane. In M1, `CAN_EXEC` in `hooks/register.ts` is false, so Approve still answers with a note and no real sudo runs. M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use"):
+- `sudo -V` passes;
+- `sudo -S` is refused;
+- `sudo true` shows the pane with "Claude ran: sudo true";
+- Deny with a note reaches Claude;
+- Approve answers with the M1 note;
+- one deny covers `sudo true; sudo id`;
+- "Approving covers" lists both sudos;
+- the 90 s timeout fires;
+- below 110 columns the band opens the pane.
+
+Next: M2 (password entry, remembering, the lockout check). The build plan is in the session's plan file; § Approval and § Password in spec.md describe the target.
 
 Gate check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it.
 
@@ -25,7 +36,7 @@ Checks still to run against the real thing:
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
 - Whether a doorman pane or `$.ui.ask` appears and can be answered in Remote Control.
 - Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
-- Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane.
+- Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane. A `touch` of a hooks file didn't visibly reload the module (2026-10-28), so test it with a real content change.
 
 Planned build order:
 1. Scaffold `.claude-plugin/plugin.json` and `hooks/hooks.json` (`{ "modules": ["./register.tsx"] }`), plus a LICENSE.
