@@ -17,6 +17,8 @@ Residual risks:
 - A sudo that skips the shim (an absolute `/usr/bin/sudo`, or a script that resets `PATH`) still reaches the pane through `SUDO_ASKPASS` as long as `DISPLAY` is set. But a deny there happens at sudo's PAM step, so it can count as a failed login ([gotchas](./gotchas.md#pam_faillock-locks-sudo-after-failed-attempts-verified-2026-10-27)).
 - Once an approved sudo has authenticated, sudo's own credential cache lets another sudo in the same Bash run (only that run, [gotchas](./gotchas.md#sudos-credential-cache-stays-inside-one-bash-call-verified-2026-10-27)) skip the password. The shim passes `-k`, so only a sudo that skips the shim can use the cache.
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
+- A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). Check before arming D21.
+- D21's root-shell exclusion is best effort: an editor or pager that sudo runs can still spawn a shell, and the doorman prompt is then the only review.
 - `su`, `doas` and polkit tools can't use the pane. On the dev machine, `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open hyprpolkitagent's dialog outside the CLI.
 
 ## Pieces
@@ -38,25 +40,32 @@ Residual risks:
 
 ## Classifier
 
-`classify(command)` is a pure function. It returns every privilege command it finds (`sudo`, or the `su` family), each with its argument words and whether they're static. Its own tokenizer works by command position (D19):
-- it handles quotes, escapes, comments and heredoc bodies;
-- it looks only at the first word of each command: after `;`, `&&`, `||`, `|`, `&`, `(`, `$(`, a backtick or a newline, skipping `VAR=x` prefixes and keywords such as `if`, `then`, `do` and `!`;
-- it unwraps `env`, `command`, `exec`, `nohup`, `time`, `nice`, `timeout`, `stdbuf`, `setsid`, `xargs` and `find -exec`;
-- it parses the text given to `sh -c`, `bash -c` and `eval` again, recursively;
-- it matches by basename, so `/usr/bin/sudo`, `\sudo` and `sudoedit` count as sudo.
+`classify(command)` in `hooks/classify.ts` is a pure function. It reads a command line with certainty, or reports it as not strict (D19).
 
-A word containing `$`, `$(…)`, a backtick or a glob is dynamic. An unparsable command classifies as "unclear", never as a deny.
+The grammar it accepts:
+- **Words** made of `A–Z a–z 0–9 _ . / : = @ % + , -` (not starting with `=`), single-quoted text without a newline, and double-quoted text without `$`, a backtick, `\`, `!` or a newline;
+- **List operators** `&&`, `||`, `;`, `|` and newlines, each with a command on both sides (a trailing `;` is fine);
+- **Harmless redirects:** fd dups (`2>&1`), a `/dev/null` target (`>`, `>>`, `2>`, `&>`), quoted heredocs (`<<'EOF'`, `<<"EOF"`, `<<-`) and static herestrings (`<<<`);
+- **`VAR=value` prefixes**, recorded as assignments.
+
+Anything else is not strict: `$`, backticks, globs, braces, parentheses, `#`, a lone `&`, `|&`, other redirects, unquoted heredocs, reserved words (`if`, `for`, `case`, `function`, `time`, `always`…), and unterminated quotes or heredocs.
+
+For a strict line it returns:
+- `found`: each simple command whose command word's basename is `sudo`, `sudoedit`, `su`, `pkexec`, `run0` or `doas`, with its words after quote removal. Wrappers such as `env sudo` or `nohup sudo` aren't unwrapped, because the shim catches those at run time;
+- `isSudoOnly`: the D21 test.
+
+A line that isn't strict returns no findings and is never sudo-only.
 
 ## Gate (`tool.check`, Bash)
 
 | Classifier finds | Caller | Result |
 |:---|:---|:---|
-| `su`, `pkexec`, `run0` or `doas` in command position | anyone | deny: "cannot take a password here; use sudo" |
-| sudo | subagent or teammate (`agentId` set), or `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: "only the main session can use sudo" |
-| only sudo: every simple command is a sudo the classifier listed with all-static words (`sudo pacman -S foo`, `sudo a && sudo b`) | main loop with a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
-| anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), dynamic, unclear, or nothing | main loop with a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
+| `su`, `pkexec`, `run0` or `doas` as a command word of a strict line | anyone | deny: "cannot take a password here; use sudo" |
+| sudo, in a strict line | subagent or teammate (`agentId` set), or `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: "only the main session can use sudo" |
+| `isSudoOnly` (`sudo pacman -S foo`, `sudo a && sudo b`; not `sudo -i` or `sudo bash …`) | main loop with a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
+| anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), not strict, or nothing | main loop with a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
 
-A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
+A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. That can't be told apart from the Bash tool's own safety ask, which also sets none of them; D21 then overrides it as well. The strict grammar has no `$`, so the Bash tool's "a variable can't be checked" ask can't arise there. The D21 upgrade also needs `IS_ARMED` and no `ceiling: 'ask'`. A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
 
 ## Call recorder (`tool.call`, Bash)
 
@@ -81,7 +90,7 @@ The first sudo request in a Bash run opens the prompt with:
 - every sudo the classifier found in it;
 - this sudo's argv.
 
-Approving covers the whole run. A later request in the same run is approved without a prompt only when its argv matches a sudo the classifier listed with all-static words. Anything else gets its own prompt (strict): a dynamic sudo, one the classifier didn't list (such as a sudo inside a script), or one from a different run.
+Approving covers the whole run. A later request in the same run is approved without a prompt only when its argv matches a sudo the classifier listed. The classifier lists sudos only for strict lines, whose words are all static. Anything else gets its own prompt (strict): a dynamic sudo, one the classifier didn't list (such as a sudo inside a script), or one from a different run.
 
 A deny or timeout covers the whole run too: every later sudo request in that run is denied without a prompt, with the same reason (D21).
 

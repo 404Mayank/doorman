@@ -13,7 +13,7 @@ const situation = (command: string, extra: Partial<Situation> = {}): Situation =
 
 describe('decideBefore', () => {
   test('the su family is denied, with the redirect to sudo', () => {
-    for (const command of ['su -', 'pkexec true', 'run0 --version', 'bash -c "doas x"']) {
+    for (const command of ['su -', 'pkexec true', 'run0 --version', 'cd /tmp && doas x']) {
       expect(decideBefore(situation(command))).toEqual({ decision: 'deny', reason: SU_FAMILY_DENY })
     }
   })
@@ -26,6 +26,13 @@ describe('decideBefore', () => {
   })
   test('sudo in the main loop with a person passes to the engine', () => {
     expect(decideBefore(situation('make && sudo make install'))).toBeUndefined()
+  })
+  test('a command outside the strict grammar never denies, even from a subagent', () => {
+    const commit = "git commit -m \"$(cat <<'EOF'\nDon't let Claude call `su` or `sudo`\nEOF\n)\""
+    for (const command of [commit, 'bash -c "doas x"', 'case $c in sudo|su) x;; esac']) {
+      expect(decideBefore(situation(command))).toBeUndefined()
+      expect(decideBefore(situation(command, { agentId: 'a1', approver: undefined }))).toBeUndefined()
+    }
   })
   test('commands without privilege commands pass, wherever they run', () => {
     expect(decideBefore(situation('echo sudo', { agentId: 'a1', approver: undefined }))).toBeUndefined()

@@ -4,56 +4,35 @@ import { classify } from '../hooks/classify'
 
 const kinds = (command: string) => classify(command).found.map(one => one.kind)
 
-describe('finds privilege commands in command position', () => {
+describe('reads simple command lines with certainty', () => {
   const cases: [string, string[]][] = [
     ['sudo true', ['sudo']],
     ['/usr/bin/sudo true', ['sudo']],
-    ['\\sudo true', ['sudo']],
     ['sudoedit /etc/hosts', ['sudo']],
-    ['=sudo true', ['sudo']],
     ['sudo -n true', ['sudo']],
     ['make && sudo make install', ['sudo']],
     ['ls | sudo tee /etc/x', ['sudo']],
-    ['(cd /tmp; sudo rm x)', ['sudo']],
-    ['{ sudo a; }', ['sudo']],
-    ['if true; then sudo a; fi', ['sudo']],
-    ['while read l; do sudo b "$l"; done < f', ['sudo']],
-    ['X=$(sudo y)', ['sudo']],
-    ['echo "$(sudo x)"', ['sudo']],
-    ['echo `sudo x`', ['sudo']],
-    ['diff <(sudo cat /etc/a) b', ['sudo']],
-    ['bash -c "sudo a"', ['sudo']],
-    ["sh -lc 'doas a'", ['doas']],
-    ['eval sudo a', ['sudo']],
-    ['env FOO=1 sudo a', ['sudo']],
-    ['command sudo a', ['sudo']],
-    ['exec sudo a', ['sudo']],
-    ['nohup sudo a &', ['sudo']],
-    ['time sudo a', ['sudo']],
-    ['nice -n 5 sudo a', ['sudo']],
-    ['timeout -s KILL 10 sudo a', ['sudo']],
-    ['stdbuf -oL sudo a', ['sudo']],
-    ['setsid sudo a', ['sudo']],
-    ['nocorrect sudo x', ['sudo']],
-    ['noglob sudo x', ['sudo']],
-    ['xargs -n1 sudo rm < list', ['sudo']],
-    ['find . -name x -exec sudo rm {} \\;', ['sudo']],
+    ['cd /tmp; sudo rm x', ['sudo']],
+    ['FOO=1 sudo a', ['sudo']],
+    ["sudo tee /etc/x <<'EOF'\nsudo su doas\nEOF", ['sudo']],
+    ['sudo a\nsudo b', ['sudo', 'sudo']],
     ['su -', ['su']],
     ['su --version', ['su']],
     ['pkexec true', ['pkexec']],
     ['run0 --version', ['run0']],
     ['doas true', ['doas']],
-    ['cat <<EOF\n$(sudo id)\nEOF', ['sudo']],
-    ['sudo a\nsudo b', ['sudo', 'sudo']],
+    ['make 2>&1 | tail -5 && sudo make install >/dev/null', ['sudo']],
   ]
   for (const [command, expected] of cases) {
     test(JSON.stringify(command), () => {
+      const result = classify(command)
+      expect(result.isStrict).toBe(true)
       expect(kinds(command)).toEqual(expected)
     })
   }
 })
 
-describe('ignores mentions that do not run', () => {
+describe('mentions in arguments find nothing', () => {
   const cases = [
     'echo sudo',
     'echo "sudo rm -rf /"',
@@ -62,107 +41,164 @@ describe('ignores mentions that do not run', () => {
     'ls /usr/bin/su',
     'grep -w su file',
     'command -v sudo',
-    'command -V sudo',
+    'command -p -v su',
     'which sudo',
     'man sudo',
-    '# sudo a',
-    'echo hi # sudo a',
-    "cat <<'EOF'\nsudo rm -rf /\nEOF",
-    'cat <<EOF\nsudo rm -rf /\nEOF',
-    'cat <<-"EOF"\n\tsudo x\n\tEOF',
     'sudoku --solve',
     'pseudo sudo',
-    'echo $SUDO_USER',
+    'env FOO=1 sudo a',
+    'nohup sudo a',
+    // The script runs, but a sudo in it reaches the shim at run time.
+    'bash -c "sudo a"',
   ]
   for (const command of cases) {
     test(JSON.stringify(command), () => {
-      expect(kinds(command)).toEqual([])
+      const result = classify(command)
+      expect(result.isStrict).toBe(true)
+      expect(result.found).toEqual([])
+    })
+  }
+})
+
+describe('anything outside the grammar is not strict and finds nothing', () => {
+  const cases = [
+    // Claude's usual commit-message form, with a body that mentions su and sudo.
+    "git commit -m \"$(cat <<'EOF'\nDon't let Claude call `su` or `sudo`\nEOF\n)\"",
+    'msg=$(cat <<\'EOF\'\nSteps:\n1) su is denied\nEOF\n)',
+    'case "$tool" in\n  doas) echo a;;\n  sudo) echo b;;\nesac',
+    '[[ $x =~ ^(su|doas)$ ]] && echo y',
+    'ls -l /usr/bin/(su|doas|sudo)',
+    'X=$(sudo y)',
+    'echo "$(sudo x)"',
+    'echo `sudo x`',
+    'diff <(sudo cat /etc/a) b',
+    '(cd /tmp; sudo rm x)',
+    '{ sudo a; }',
+    'if true; then sudo a; fi',
+    'sudo $X',
+    'sudo rm /tmp/*.log',
+    '\\sudo a',
+    '=sudo x',
+    'echo hi # sudo a',
+    'cat <<EOF\n$(sudo id)\nEOF',
+    "sudo 'a",
+    'sudo "a',
+    "sudo tee x <<'EOF'\nno end",
+    'sudo a &&',
+    'sudo a && && sudo b',
+    '$CMD -i',
+  ]
+  for (const command of cases) {
+    test(JSON.stringify(command), () => {
+      const result = classify(command)
+      expect(result.isStrict).toBe(false)
+      expect(result.found).toEqual([])
+      expect(result.isSudoOnly).toBe(false)
     })
   }
 })
 
 describe('records the words sudo receives', () => {
-  test('static words', () => {
-    const [one] = classify("sudo -u root tee '/etc/x y'").found
-    expect(one?.words).toEqual(['sudo', '-u', 'root', 'tee', '/etc/x y'])
-    expect(one?.isStatic).toBe(true)
-  })
-  test('a variable makes it dynamic', () => {
-    expect(classify('sudo rm "$X"').found[0]?.isStatic).toBe(false)
-  })
-  test('a glob makes it dynamic', () => {
-    expect(classify('sudo rm /tmp/*.log').found[0]?.isStatic).toBe(false)
-  })
-  test('a command found through xargs is dynamic', () => {
-    expect(classify('xargs sudo rm < list').found[0]?.isStatic).toBe(false)
+  test('after quote removal', () => {
+    expect(classify("sudo -u root tee '/etc/x y' \"z w\"").found[0]?.words).toEqual([
+      'sudo',
+      '-u',
+      'root',
+      'tee',
+      '/etc/x y',
+      'z w',
+    ])
   })
 })
 
-describe('sudo-only is narrow', () => {
-  const sudoOnly = [
+describe('sudo-only (D21) is narrow', () => {
+  const yes = [
     'sudo pacman -S foo',
     'sudo a && sudo b',
     'sudo a; sudo b',
     'sudo a | sudo b',
-    '\\sudo a',
-    "sudo tee /etc/x <<'EOF'\nline\nEOF",
-    'sudo tee /etc/x <<< "line"',
+    'sudo a || sudo b',
+    'sudo a;',
+    'sudo -n true',
+    'sudo -u root true',
+    "sudo tee /etc/x <<'EOF'\nline $(not run)\nEOF",
+    'sudo tee /etc/x <<-"EOF"\n\tline\n\tEOF',
+    "sudo tee /etc/x <<< 'line'",
+    'sudo systemctl restart x 2>&1',
+    'sudo apt install x >/dev/null 2>&1',
+    "sudo tee /etc/x <<'EOF' && sudo b\nbody\nEOF",
   ]
-  for (const command of sudoOnly) {
+  for (const command of yes) {
     test(`yes: ${JSON.stringify(command)}`, () => {
       expect(classify(command).isSudoOnly).toBe(true)
     })
   }
-  const notSudoOnly = [
+
+  const no = [
     '/usr/bin/sudo systemctl start tailscaled',
     './sudo x',
-    '/tmp/x/sudo y',
     'LD_PRELOAD=x sudo y',
     'PATH=/tmp:$PATH sudo x',
     'sudo true > ~/.bashrc',
-    'sudo cat /etc/shadow 2>&1',
+    'sudo cat /etc/shadow > out',
+    'sudo cat /etc/shadow >> out',
     'sudoedit /etc/x',
-    '=sudo x',
-    'sudo $X',
-    'sudo rm *.log',
-    'sudo cat <(echo x)',
     'make && sudo make install',
     'sudo a | grep x',
     'env sudo a',
-    'nocorrect sudo x',
-    'bash -c "sudo a"',
+    'sudo a & sudo b',
+    'sudo a |& sudo b',
     'echo hi',
     '',
-    "cat <<EOF\n$(id)\nEOF",
+    "sudo tee x <<'EOF'\nl\nEOF\necho hi",
+    'sudo tee x <<EOF\nl\nEOF',
+    // Each of these ran a payload in real zsh or bash while the old tokenizer called it sudo-only.
+    "> ./f <<'EOF'\nPWNED\nEOF\nsudo true",
+    'sudo true; > ~/.zshenv',
+    'sudo true && 2>/tmp/x',
+    '< /etc/passwd; sudo true',
+    '{ sudo true; } > ./f',
+    '(sudo true) > ./f',
+    'sudo true <<< $(( $(echo PWNED) ))',
+    'sudo true <<< ${x:-$(echo PWNED)}',
+    '(( $(echo PWNED) )); sudo true',
+    'sudo tee f <<EOF\n$((echo PWNED) )\nEOF',
+    'sudo tee f <<$X\n$(echo PWNED)\n\nsudo b',
+    'sudo true <<$"EOF"\nEOF\necho PWNED\n$EOF',
+    '{ sudo true } always { echo PWNED }',
+    "sudo ls /(#qe:'echo PWNED':)",
+    'sudo ls /(#q); echo PWNED',
+    'sudo ls /usr/bin/(sudo)#; echo PWNED',
+    // Root shells and interpreters get the classifier too.
+    'sudo -s',
+    'sudo -i',
+    'sudo -iu root',
+    'sudo -e /etc/x',
+    'sudo --login',
+    'sudo --shell',
+    'sudo bash -c x',
+    'sudo -u root sh',
+    'sudo -- bash',
+    'sudo /bin/zsh',
+    'sudo su -',
+    'sudo python3 -c x',
+    'sudo perl -e x',
+    'sudo env FOO=1 bash',
+    'sudo nohup bash',
+    'sudo -h bash',
+    'sudo find / -exec sh {} +',
   ]
-  for (const command of notSudoOnly) {
+  for (const command of no) {
     test(`no: ${JSON.stringify(command)}`, () => {
       expect(classify(command).isSudoOnly).toBe(false)
     })
   }
 })
 
-describe('misses fail safe', () => {
-  test('an unknown wrapper around sudo is neither found nor sudo-only', () => {
-    const result = classify('chrt 1 sudo x')
-    expect(result.found).toEqual([])
-    expect(result.isSudoOnly).toBe(false)
-  })
-  test('a variable as the command word is unclear, never a deny', () => {
-    const result = classify('$CMD -i')
-    expect(result.isUnclear).toBe(true)
-    expect(result.found).toEqual([])
-  })
-  test('an unterminated quote is unclear', () => {
-    expect(classify("sudo 'a").isUnclear).toBe(true)
-    expect(classify("sudo 'a").isSudoOnly).toBe(false)
-  })
-  test('a dynamic bash -c script is unclear', () => {
-    expect(classify('bash -c "$S"').isUnclear).toBe(true)
-  })
-  test('a case statement is unclear and not sudo-only', () => {
-    const result = classify('case $x in a) sudo y;; esac')
-    expect(result.isUnclear).toBe(true)
-    expect(result.isSudoOnly).toBe(false)
-  })
+describe('names that are object properties are plain commands', () => {
+  for (const command of ['constructor x', 'toString', 'valueOf', '__proto__']) {
+    test(command, () => {
+      expect(classify(command)).toEqual({ isStrict: true, found: [], isSudoOnly: false })
+    })
+  }
 })

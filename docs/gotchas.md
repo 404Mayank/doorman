@@ -43,6 +43,13 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - **`tool.check` in a terminal.** The input is `{ approver: 'person' }`, with no `agentId`, `ceiling` or `isReadOnly`. In auto mode, `next(e)` resolves to `{ decision: 'ask', reason }` with no `rule`, `hook`, `setting` or `plugin`, before the auto-mode classifier decides. So D21's plain-mode-ask test matches. Manual mode gives the same verdict and then shows the dialog.
 - **Reloads.** After `/clear` and `/reload-plugins` the new module code ran, but no `session.start` log line appeared **(unverified whether `session.start` reran)**. The env set earlier stayed. The listener must not rely on module variables surviving a reload.
 
+## zsh in Claude's Bash (verified 2026-10-28)
+
+- Claude's zsh snapshot (`~/.claude/shell-snapshots/snapshot-zsh-*.sh`) sets `extendedglob` and `nullglob`. So `#`, `^` and `~` are glob operators inside words, and `/(#qe:'cmd':)` runs `cmd`.
+- A command made only of redirects still acts: `> f <<'EOF'` runs `$NULLCMD` (`cat`) and writes the heredoc to `f`, and `< f` runs `$READNULLCMD`.
+- `{ a } always { b }` runs `b` after `a`, and a lone `}` closes a group anywhere on the line.
+- These are why the classifier rejects those characters and constructs instead of parsing them (D19).
+
 ## Machine facts (verified 2026-10-27)
 
 `kernel.yama.ptrace_scope` = 1: a process can't read the memory of a process that isn't its own child. `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1` are set in Claude's Bash. `SSH_ASKPASS` and `GIT_ASKPASS` are unset. `/usr/bin/zenity` and `/usr/bin/secret-tool` are installed, and gnome-keyring provides `org.freedesktop.secrets`.
