@@ -12,7 +12,7 @@
 
 ## Current state
 
-Build step 1 (scaffold) is done: the plugin validates, type-checks and runs its tests. Nothing functional is built yet.
+Build steps 1–3 are done: scaffold, classifier (`hooks/classify.ts`), gate (`hooks/gate.ts`) and the Bash-call recorder (`hooks/register.ts`). End-to-end check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it. D21 stays off (`IS_ARMED` in `hooks/register.ts`) until the listener and shim exist. Next: build step 4 (listener, shim, helper).
 
 The design in [spec.md](./spec.md) is agreed (decisions D15–D21, 2026-10-27).
 
