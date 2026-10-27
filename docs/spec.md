@@ -43,12 +43,12 @@ Residual risks:
 `classify(command)` in `hooks/classify.ts` is a pure function. It reads a command line with certainty, or reports it as not strict (D19).
 
 The grammar it accepts:
-- **Words** made of `A–Z a–z 0–9 _ . / : = @ % + , -` (not starting with `=`), single-quoted text without a newline, and double-quoted text without `$`, a backtick, `\`, `!` or a newline;
-- **List operators** `&&`, `||`, `;`, `|` and newlines, each with a command on both sides (a trailing `;` is fine);
-- **Harmless redirects:** fd dups (`2>&1`), a `/dev/null` target (`>`, `>>`, `2>`, `&>`), quoted heredocs (`<<'EOF'`, `<<"EOF"`, `<<-`) and static herestrings (`<<<`);
+- **Words** made of `A–Z a–z 0–9 _ . / : = @ % + , -` (not starting with `=`, even after an empty quote: zsh expands `''=bash` to `/usr/bin/bash`), single-quoted text without a newline, and double-quoted text without `$`, a backtick, `\`, `!` or a newline;
+- **List operators** `&&`, `||`, `;`, `|` and newlines, each with a command on both sides (a trailing `;` after a command is fine; an empty command at `;` is not, because bash refuses it);
+- **Harmless redirects:** fd dups (`2>&1`), a `/dev/null` target (`>`, `>>`, `2>`, `&>`), quoted heredocs (`<<'EOF'`, `<<"EOF"`, `<<-`) and static herestrings (`<<<`), each followed by a blank, an operator or the end (zsh refuses `2>&1>/dev/null`);
 - **`VAR=value` prefixes**, recorded as assignments.
 
-Anything else is not strict: `$`, backticks, globs, braces, parentheses, `#`, a lone `&`, `|&`, other redirects, unquoted heredocs, reserved words (`if`, `for`, `case`, `function`, `time`, `always`…), and unterminated quotes or heredocs.
+Anything else is not strict: `$`, backticks, globs, braces, parentheses, `#`, a lone `&`, `|&`, other redirects, unquoted heredocs, reserved words and zsh precommand modifiers (`if`, `for`, `case`, `function`, `time`, `always`, `nocorrect`, `noglob`, `-`…), and unterminated quotes or heredocs.
 
 For a strict line it returns:
 - `found`: each simple command whose command word's basename is `sudo`, `sudoedit`, `su`, `pkexec`, `run0` or `doas`, with its words after quote removal. Wrappers such as `env sudo` or `nohup sudo` aren't unwrapped, because the shim catches those at run time;

@@ -87,6 +87,24 @@ describe('anything outside the grammar is not strict and finds nothing', () => {
     'sudo a &&',
     'sudo a && && sudo b',
     '$CMD -i',
+    // zsh's =cmd expansion still fires after an empty quote: sudo would get /usr/bin/bash.
+    "sudo a ''=bash",
+    'sudo ""=sh',
+    "sudo -u root ''=python3 -c x",
+    // Empty commands: bash refuses them and runs nothing.
+    '; su',
+    'su && ; echo M',
+    'sudo a && ; sudo b',
+    'sudo a | ; sudo b',
+    'sudo a ; ; sudo b',
+    // Redirects run together: zsh refuses them and runs nothing.
+    'sudo a 2>&1>/dev/null',
+    'su 2>&1>/dev/null',
+    'sudo a >&2>&1',
+    // zsh precommand modifiers.
+    'nocorrect su',
+    'noglob sudo a',
+    '- su',
   ]
   for (const command of cases) {
     test(JSON.stringify(command), () => {
@@ -207,6 +225,28 @@ describe('sudo-only (D21) is narrow', () => {
     'sudo -E make install',
     'sudo --preserve-env=PATH make install',
     'sudo -uroot -Es',
+    // sudo reads VAR=value words before the command and keeps parsing options (src/parse_args.c).
+    'sudo A=1 -s',
+    'sudo A=1 --shell',
+    'sudo -u root A=1 -i',
+    'sudo A=1 -E make',
+    'sudo LD_PRELOAD=/tmp/x.so true',
+    // -h and --host take the next word as a host, so a -s after them still applies.
+    'sudo -h archbtw -s',
+    'sudo --host archbtw -s',
+    'sudo --ho archbtw --login',
+    // Options compiled out on Linux but still in sudo's option table.
+    'sudo -a x -s',
+    'sudo -c x -s',
+    'sudo --no true',
+    'sudo --a true',
+    // Tools that start a shell with no shell word.
+    'sudo chroot /mnt',
+    'sudo systemd-run --shell',
+    'sudo machinectl shell',
+    'sudo script',
+    'sudo runuser -u x',
+    'sudo rbash',
   ]
   for (const command of no) {
     test(`no: ${JSON.stringify(command)}`, () => {

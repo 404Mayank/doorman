@@ -26,7 +26,8 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 
 ## sudo option parsing (verified 2026-10-28, sudo 1.9.17p2)
 
-sudo accepts any unambiguous prefix of a long option: `sudo --vers` prints the version, so `sudo --sh` is `sudo --shell`. Anything that reads sudo's options has to resolve prefixes too (`SUDO_LONG` in `hooks/classify.ts`).
+- sudo accepts any unambiguous prefix of a long option: `sudo --vers` prints the version, so `sudo --sh` is `sudo --shell`. Anything that reads sudo's options has to resolve prefixes too (`SUDO_LONG` in `hooks/classify.ts`).
+- From sudo's source, parse_args.c (read, not run): a `VAR=value` word before the command is taken as an environment setting, and option parsing continues after it, so `sudo A=1 -s` is a root shell. `-h` on its own takes the next word as a host when that word isn't an option, and sudoers accepts the local hostname, so `sudo -h <hostname> -s` is a root shell too. `-a` and `-c` are in the option table but compiled out on Linux.
 
 ## pam_faillock locks sudo after failed attempts (verified 2026-10-27)
 
@@ -52,6 +53,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - Claude's zsh snapshot (`~/.claude/shell-snapshots/snapshot-zsh-*.sh`) sets `extendedglob` and `nullglob`. So `#`, `^` and `~` are glob operators inside words, and `/(#qe:'cmd':)` runs `cmd`.
 - A command made only of redirects still acts: `> f <<'EOF'` runs `$NULLCMD` (`cat`) and writes the heredoc to `f`, and `< f` runs `$READNULLCMD`.
 - `{ a } always { b }` runs `b` after `a`, and a lone `}` closes a group anywhere on the line.
+- `=cmd` expansion fires after a leading empty quote: `sudo ''=bash` passes `/usr/bin/bash` to sudo. bash keeps it literal.
 - These are why the classifier rejects those characters and constructs instead of parsing them (D19).
 
 ## Machine facts (verified 2026-10-27)

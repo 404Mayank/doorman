@@ -38,29 +38,37 @@ const KINDS = new Map<string, Kind>([
 const RESERVED = new Set([
   'if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac',
   'select', 'function', 'time', 'coproc', 'repeat', 'foreach', 'end', 'always',
+  // zsh precommand modifiers: they change how the next word runs.
+  'nocorrect', 'noglob', '-',
 ])
 
 // Commands that hand root an arbitrary program. A sudo with one anywhere in what it
 // runs is never sudo-only (best effort: an editor or pager can spawn a shell too).
-const ROOT_SHELL = /^(sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|busybox|su|sudo|env|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|php[0-9.]*|lua[0-9.]*)$/
+const ROOT_SHELL =
+  /^(sh|rbash|bash|zsh|dash|ash|yash|ksh|mksh|fish|csh|tcsh|busybox|su|sudo|sudoedit|pkexec|doas|run0|runuser|login|env|chroot|unshare|nsenter|script|machinectl|systemd-run|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|php[0-9.]*|lua[0-9.]*)$/
 // sudo's short options that take an argument, and the ones a sudo-only command may
 // not use: a root shell or editor (-s, -i, -e) or the caller's environment (-E).
-const SUDO_SHORT_WITH_ARGUMENT = new Set(['u', 'g', 'p', 'C', 'D', 'R', 'T', 'U', 'r', 't'])
-const SUDO_SHORT_EXCLUDED = new Set(['s', 'i', 'e', 'E'])
-// sudo 1.9's long options. getopt_long takes any unambiguous prefix (`--sh` is `--shell`).
+const SUDO_SHORT_WITH_ARGUMENT = new Set(['a', 'c', 'u', 'g', 'p', 'C', 'D', 'R', 'T', 'U', 'r', 't'])
+// -h takes the next word as a host when that word isn't an option, so a -s after it still counts.
+const SUDO_SHORT_EXCLUDED = new Set(['s', 'i', 'e', 'E', 'h'])
+// sudo 1.9's long options (src/parse_args.c). getopt_long takes any unambiguous prefix
+// (`--sh` is `--shell`).
 const SUDO_LONG = [
-  'askpass', 'background', 'bell', 'chdir', 'chroot', 'close-from', 'command-timeout', 'edit',
-  'group', 'help', 'host', 'list', 'login', 'non-interactive', 'other-user', 'preserve-env',
+  'askpass', 'auth-type', 'background', 'bell', 'chdir', 'chroot', 'close-from', 'command-timeout',
+  'edit', 'group', 'help', 'host', 'list', 'login', 'login-class', 'no-update', 'non-interactive',
+  'other-user', 'preserve-env',
   'preserve-groups', 'prompt', 'remove-timestamp', 'reset-timestamp', 'role', 'set-home', 'shell',
   'stdin', 'type', 'user', 'validate', 'version',
 ]
 const SUDO_LONG_WITH_ARGUMENT = new Set([
-  'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'other-user', 'prompt', 'role', 'type', 'user',
+  'auth-type', 'login-class', 'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'other-user', 'prompt', 'role', 'type', 'user',
 ])
-const SUDO_LONG_EXCLUDED = new Set(['shell', 'login', 'edit', 'preserve-env'])
+const SUDO_LONG_EXCLUDED = new Set(['shell', 'login', 'edit', 'preserve-env', 'host'])
 
 const PLAIN = /[A-Za-z0-9_.\/:=@%+,-]/
 const BOUNDARY = /^(?:[ \t\n;&|<>]|$)/
+// After a redirect: zsh rejects one run straight into another (`2>&1>/dev/null`).
+const REDIRECT_END = /^(?:[ \t\n;&|]|$)/
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 const FD_DUP = /^[0-9]?>&[0-9]/
 const DEV_NULL = /^(?:[0-9]?>>?|&>>?)[ \t]*\/dev\/null/
@@ -108,7 +116,12 @@ const isBareSudo = (simple: Simple): boolean => {
       at += SUDO_LONG_WITH_ARGUMENT.has(name) && value.length === 0 ? 2 : 1
       continue
     }
-    if (!text.startsWith('-') || text === '-') break
+    if (!text.startsWith('-') || text === '-') {
+      // sudo reads a `VAR=value` word before the command as an environment setting
+      // and keeps parsing options after it.
+      if (/^[^/=][^=]*=/.test(text)) return false
+      break
+    }
     const flags = text.slice(1)
     let takesNext = false
     for (const [index, flag] of [...flags].entries()) {
@@ -180,7 +193,8 @@ const parse = (source: string): Simple[] | undefined => {
         text += inner
         isPlain = false
         pos = close + 1
-      } else if (PLAIN.test(char) && !(char === '=' && text === '' && isPlain)) {
+      } else if (PLAIN.test(char) && !(char === '=' && text === '')) {
+        // A leading `=` is zsh's `=cmd` expansion, even after an empty quote (`''=bash`).
         text += char
         pos += 1
       } else return undefined
@@ -203,7 +217,7 @@ const parse = (source: string): Simple[] | undefined => {
     }
 
     const redirect = FD_DUP.exec(rest) ?? DEV_NULL.exec(rest)
-    if (redirect !== null && BOUNDARY.test(rest.slice(redirect[0].length))) {
+    if (redirect !== null && REDIRECT_END.test(rest.slice(redirect[0].length))) {
       hasRedirect = true
       pos += redirect[0].length
       continue
@@ -217,7 +231,7 @@ const parse = (source: string): Simple[] | undefined => {
       continue
     }
     const heredoc = HEREDOC.exec(rest)
-    if (heredoc !== null && BOUNDARY.test(rest.slice(heredoc[0].length))) {
+    if (heredoc !== null && REDIRECT_END.test(rest.slice(heredoc[0].length))) {
       heredocs.push({ delimiter: heredoc[2] ?? heredoc[3] ?? '', stripsTabs: heredoc[1] === '-' })
       hasRedirect = true
       pos += heredoc[0].length
@@ -228,7 +242,7 @@ const parse = (source: string): Simple[] | undefined => {
     const operator = /^(&&|\|\||;|\|)/.exec(rest)?.[0]
     if (operator !== undefined) {
       if (rest.startsWith('|&') || rest.startsWith(';;')) return undefined
-      if (!end(operator === ';')) return undefined
+      if (!end(false)) return undefined
       pos += operator.length
       // A list operator other than `;` needs a command after it.
       if (operator !== ';' && /^[ \t\n]*$/.test(source.slice(pos))) return undefined
