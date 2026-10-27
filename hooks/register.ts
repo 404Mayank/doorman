@@ -168,6 +168,10 @@ export const register: Register = on => {
       log: text => $.ui.log(text, { to: 'debug' }),
     }
 
+    // $.state outlives a module reload but the broker doesn't: drop a prompt left from before.
+    await update($, promptState, () => null)
+    await $.ui.close({ id: PANE })
+
     const path = (await $.env.get('PATH')) ?? ''
     if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
     await $.env.set('DOORMAN_DIR', dir)
