@@ -84,15 +84,18 @@ describe('procs', () => {
 describe('runs', () => {
   // The form Claude Code's Bash tool uses (captured 2026-10-28).
   const quote = (command: string) => `'${command.replaceAll("'", `'"'"'`)}'`
-  const shell = (command: string) => [
+  // Claude Code adds `< /dev/null` when the command doesn't redirect its own stdin.
+  const shell = (command: string, stdin = ' < /dev/null') => [
     '/usr/bin/zsh',
     '-c',
-    `source /home/u/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval ${quote(command)} && pwd -P >| /tmp/claude-ab12-cwd`,
+    `source /home/u/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval ${quote(command)}${stdin} && pwd -P >| /tmp/claude-ab12-cwd`,
   ]
   test('evalText recovers the command, quotes and newlines included', () => {
     for (const command of ['sudo true', `echo "it's a 'test'"`, "make && sudo make install\necho done", "x ''", "'", '']) {
       expect(evalText(shell(command))).toBe(command)
+      expect(evalText(shell(command, ''))).toBe(command)
     }
+    expect(evalText(shell('sudo true', ' < /etc/passwd'))).toBeUndefined()
   })
   test('evalText is undefined for other command lines', () => {
     expect(evalText(['/bin/sh', '/x/bin/sudo', 'true'])).toBeUndefined()

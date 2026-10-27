@@ -166,7 +166,7 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
   - Approve and Deny buttons.
 - **Queue:** one request at a time.
 - **Opening:** the pane opens with focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.
-- **Focus:** when the pane doesn't have the keyboard, a hint says to give it focus.
+- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28: it usually doesn't). So while the pane lacks the keyboard it says how to take it, ctrl+x then Tab or a click. Tab then walks the reason field and the buttons.
 - **Mobile:** no `Input` there, so it shows the buttons only. M2: Approve only while a password is held; otherwise deny with "password needed at the computer". Whether a mod pane reaches Remote Control is **(unverified)**.
 - **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, and whether the pane is placed. Never the password.
 

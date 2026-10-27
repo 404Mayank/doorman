@@ -12,7 +12,7 @@ const PANE = {
 const DIR = '/run/user/1000/doorman/100'
 
 const wrapper = (command: string) =>
-  `/usr/bin/zsh\0-c\0source /s.sh 2>/dev/null || true && eval '${command.replaceAll("'", `'"'"'`)}' && pwd -P >| /tmp/claude-x-cwd\0`
+  `/usr/bin/zsh\0-c\0source /s.sh 2>/dev/null || true && eval '${command.replaceAll("'", `'"'"'`)}' < /dev/null && pwd -P >| /tmp/claude-x-cwd\0`
 
 type World = { replies: { fifo: string; text: string }[]; root: string }
 

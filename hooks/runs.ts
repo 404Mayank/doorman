@@ -4,8 +4,9 @@ const EVAL = "&& eval '"
 
 /**
  * The command a Bash call's top shell runs. Claude Code's form is
- * `<shell> -c "<preamble> && eval '<command>' && pwd -P >| <file>"`, with each `'`
- * in the command written as `'"'"'`.
+ * `<shell> -c "<preamble> && eval '<command>'[ < /dev/null] && pwd -P >| <file>"`,
+ * with each `'` in the command written as `'"'"'`. The `< /dev/null` appears when the
+ * command doesn't redirect its own stdin (seen live 2026-10-28).
  */
 export const evalText = (cmdline: readonly string[]): string | undefined => {
   const script = cmdline[1] === '-c' ? cmdline[2] : undefined
@@ -23,7 +24,8 @@ export const evalText = (cmdline: readonly string[]): string | undefined => {
       pos = close + 5
       continue
     }
-    return script.startsWith("' && pwd -P", close) ? text : undefined
+    const rest = script.slice(close + 1)
+    return rest.startsWith(' && pwd -P') || rest.startsWith(' < /dev/null && pwd -P') ? text : undefined
   }
   return undefined
 }

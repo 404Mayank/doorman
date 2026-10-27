@@ -63,7 +63,7 @@ export const registerUi = (on: On, actions: Actions, options: { canExec: boolean
           <Text> </Text>
           <Button key="deny" label="Deny" onPress={() => void actions.deny(prompt.id, notes.get(prompt.id) ?? '')} />
         </Box>
-        {!e.props.isFocused && <Text dimColor>Give this pane the keyboard (Tab) to type or press its buttons.</Text>}
+        {!e.props.isFocused && <Text bold>Press ctrl+x then Tab (or click here) to use this prompt; until then your keys go to Claude.</Text>}
       </Box>
     )
   })

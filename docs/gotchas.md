@@ -52,7 +52,8 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 ## zsh in Claude's Bash (verified 2026-10-28)
 
 - Claude's zsh snapshot (`~/.claude/shell-snapshots/snapshot-zsh-*.sh`) sets `extendedglob` and `nullglob`. But the Bash tool's wrapper runs `setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL` before it evals the command, so Claude's commands run with them off. The classifier rejects those characters anyway.
-- **The Bash call's top shell** has argv `[/usr/bin/zsh, -c, "<preamble> && eval '<command>' && pwd -P >| /tmp/claude-…-cwd"]`. Each `'` in the command is written as `'"'"'`. `evalText` in `hooks/runs.ts` reads this form.
+- **The Bash call's top shell** has argv `[/usr/bin/zsh, -c, "<preamble> && eval '<command>' < /dev/null && pwd -P >| /tmp/claude-…-cwd"]`. Each `'` in the command is written as `'"'"'`. The ` < /dev/null` is there when the command doesn't redirect its own stdin, and absent otherwise (both seen 2026-10-28). `evalText` in `hooks/runs.ts` reads both forms.
+- **The shim's `/proc/<pid>/status` says `Name: sudo`**, because a script's comm is its file name. Only the effective uid 0 tells the real sudo apart (`isRealSudo`).
 - A command made only of redirects still acts: `> f <<'EOF'` runs `$NULLCMD` (`cat`) and writes the heredoc to `f`, and `< f` runs `$READNULLCMD`.
 - `{ a } always { b }` runs `b` after `a`, and a lone `}` closes a group anywhere on the line.
 - `=cmd` expansion fires after a leading empty quote: `sudo ''=bash` passes `/usr/bin/bash` to sudo. bash keeps it literal.
@@ -72,6 +73,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
 - `$.env.set` changes the environment of every Bash child started afterwards, and returns `{}` on success.
+- **Pane focus.** `$.ui.open({ focus: true })` is a request: the surface focuses the pane only while the prompt has the keys over an empty composer. In a live session the doorman pane opened unfocused, and keys went to Claude's composer until ctrl+x Tab (verified 2026-10-28). The band is focused the same way.
 - **Other plugins can see the password.** `$.process.run` raises a `process.run` event carrying `init.stdin`, and pane typing raises `ui.input` with its `value`. A hook in another installed plugin can read both (from the types).
 - **Test kit.** A test's own `$` has no `fs` or `process`. Hooks a test registers do answer the plugin's calls: `on('fs.read' | 'fs.list' | 'fs.stat' | 'process.run' | 'env.get' | 'env.set', …)` answering `{ value }`, and `process.spawn` as an async generator. `mock.env(on, …)` didn't answer `$.env.get` in a `session.start` test (unverified why); direct `env.get` and `env.set` hooks work.
 - `$.ui.ask` uses the engine's AskUserQuestion dialog. It rejects when dismissed and under `-p`.
