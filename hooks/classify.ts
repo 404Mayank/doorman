@@ -4,6 +4,8 @@
 // Anything else is not strict, and the gate leaves such a command to the engine:
 // the sudo shim still catches any real sudo inside it. See docs/spec.md § Classifier.
 
+import { hasOption, parseSudoArgs } from './sudo-options'
+
 export type Kind = 'sudo' | 'su' | 'pkexec' | 'run0' | 'doas'
 
 export type Found = {
@@ -46,24 +48,15 @@ const RESERVED = new Set([
 // runs is never sudo-only (best effort: an editor or pager can spawn a shell too).
 const ROOT_SHELL =
   /^(sh|rbash|bash|zsh|dash|ash|yash|ksh|mksh|fish|csh|tcsh|busybox|su|sudo|sudoedit|pkexec|doas|run0|runuser|login|env|chroot|unshare|nsenter|script|machinectl|systemd-run|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|php[0-9.]*|lua[0-9.]*)$/
-// sudo's short options that take an argument, and the ones a sudo-only command may
-// not use: a root shell or editor (-s, -i, -e) or the caller's environment (-E).
-const SUDO_SHORT_WITH_ARGUMENT = new Set(['a', 'c', 'u', 'g', 'p', 'C', 'D', 'R', 'T', 'U', 'r', 't'])
-// -h takes the next word as a host when that word isn't an option, so a -s after it still counts.
-const SUDO_SHORT_EXCLUDED = new Set(['s', 'i', 'e', 'E', 'h'])
-// sudo 1.9's long options (src/parse_args.c). getopt_long takes any unambiguous prefix
-// (`--sh` is `--shell`).
-const SUDO_LONG = [
-  'askpass', 'auth-type', 'background', 'bell', 'chdir', 'chroot', 'close-from', 'command-timeout',
-  'edit', 'group', 'help', 'host', 'list', 'login', 'login-class', 'no-update', 'non-interactive',
-  'other-user', 'preserve-env',
-  'preserve-groups', 'prompt', 'remove-timestamp', 'reset-timestamp', 'role', 'set-home', 'shell',
-  'stdin', 'type', 'user', 'validate', 'version',
+// sudo options a sudo-only command may not use: a root shell or editor, the caller's
+// environment, or a host (`-h` takes the next word as a host, so a `-s` after it counts).
+const EXCLUDED_OPTIONS: [string, string][] = [
+  ['s', 'shell'],
+  ['i', 'login'],
+  ['e', 'edit'],
+  ['E', 'preserve-env'],
+  ['h', 'host'],
 ]
-const SUDO_LONG_WITH_ARGUMENT = new Set([
-  'auth-type', 'login-class', 'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'other-user', 'prompt', 'role', 'type', 'user',
-])
-const SUDO_LONG_EXCLUDED = new Set(['shell', 'login', 'edit', 'preserve-env', 'host'])
 
 const PLAIN = /[A-Za-z0-9_.\/:=@%+,-]/
 const BOUNDARY = /^(?:[ \t\n;&|<>]|$)/
@@ -99,42 +92,9 @@ const isBareSudo = (simple: Simple): boolean => {
   // A shell anywhere in what sudo runs, option arguments included, rules it out.
   if (!simple.words.slice(1).every(word => !ROOT_SHELL.test(basename(word.text)))) return false
 
-  // Walk sudo's options as its parser does, to find -s, -i, -e or -E.
-  let at = 1
-  while (at < simple.words.length) {
-    const text = simple.words[at]?.text ?? ''
-    if (text === '--') {
-      at += 1
-      break
-    }
-    if (text.startsWith('--')) {
-      const [given = '', ...value] = text.slice(2).split('=')
-      const matches = SUDO_LONG.filter(name => name.startsWith(given))
-      const name = SUDO_LONG.includes(given) ? given : matches.length === 1 ? matches[0] : undefined
-      // Unknown or ambiguous: sudo refuses it, and doorman doesn't guess.
-      if (name === undefined || SUDO_LONG_EXCLUDED.has(name)) return false
-      at += SUDO_LONG_WITH_ARGUMENT.has(name) && value.length === 0 ? 2 : 1
-      continue
-    }
-    if (!text.startsWith('-') || text === '-') {
-      // sudo reads a `VAR=value` word before the command as an environment setting
-      // and keeps parsing options after it.
-      if (/^[^/=][^=]*=/.test(text)) return false
-      break
-    }
-    const flags = text.slice(1)
-    let takesNext = false
-    for (const [index, flag] of [...flags].entries()) {
-      if (SUDO_SHORT_EXCLUDED.has(flag)) return false
-      if (SUDO_SHORT_WITH_ARGUMENT.has(flag)) {
-        // The argument is the rest of this word, or the next word.
-        takesNext = index === flags.length - 1
-        break
-      }
-    }
-    at += takesNext ? 2 : 1
-  }
-  return true
+  const args = parseSudoArgs(simple.words.slice(1).map(word => word.text))
+  if (!args.isKnown || args.hasEnvWord) return false
+  return EXCLUDED_OPTIONS.every(([short, long]) => !hasOption(args.options, short, long))
 }
 
 const basename = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
