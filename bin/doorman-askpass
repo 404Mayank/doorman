@@ -1,0 +1,19 @@
+#!/bin/sh
+# doorman's SUDO_ASKPASS helper: gets the password from the doorman mod.
+# See docs/spec.md § Request protocol.
+
+here=$(dirname "$(readlink -f "$0")")
+if [ -z "${DOORMAN_DIR:-}" ]; then
+  echo "doorman isn't running, so there is no password to give sudo." >&2
+  exit 1
+fi
+
+. "$here/doorman-lib.sh"
+doorman_ask password
+
+if [ "$DOORMAN_STATUS" = ok ]; then
+  printf '%s\n' "$DOORMAN_NOTE"
+  exit 0
+fi
+printf '%s\n' "${DOORMAN_NOTE:-doorman: no password}" >&2
+exit 1

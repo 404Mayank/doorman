@@ -1,0 +1,7 @@
+#!/bin/sh
+# Writes its stdin to the reply FIFO named in $1. Opened read-write, so it never
+# blocks when the requester has already gone; refuses anything but a FIFO, since
+# `<>` would create a regular file.
+[ -p "$1" ] || exit 1
+exec 3<>"$1" || exit 1
+cat >&3

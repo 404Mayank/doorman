@@ -1,0 +1,48 @@
+#!/bin/sh
+# doorman's sudo shim: first on the PATH of Claude's Bash. Asks the doorman prompt,
+# then runs the real sudo with -A -k. See docs/spec.md § Shim.
+
+self=$(readlink -f "$0")
+here=$(dirname "$self")
+
+real=
+saved_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  if [ -x "$dir/sudo" ] && [ "$(readlink -f "$dir/sudo")" != "$self" ]; then
+    real=$dir/sudo
+    break
+  fi
+done
+IFS=$saved_ifs
+if [ -z "$real" ]; then
+  echo 'doorman: no real sudo found on PATH' >&2
+  exit 1
+fi
+
+[ -n "${DOORMAN_DIR:-}" ] || exec "$real" "$@"
+
+. "$here/doorman-lib.sh"
+doorman_ask approve
+
+case $DOORMAN_STATUS in
+  pass) exec "$real" "$@" ;;
+  exec | 'exec '*)
+    # The reply lists the argument indices to drop (sudo's -n words).
+    drop=" ${DOORMAN_STATUS#exec} "
+    index=0
+    for arg do
+      shift
+      case $drop in
+        *" $index "*) ;;
+        *) set -- "$@" "$arg" ;;
+      esac
+      index=$((index + 1))
+    done
+    exec "$real" -A -k "$@"
+    ;;
+  *)
+    printf '%s\n' "${DOORMAN_NOTE:-doorman: sudo was not run}" >&2
+    exit 1
+    ;;
+esac

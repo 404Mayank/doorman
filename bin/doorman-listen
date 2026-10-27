@@ -1,0 +1,18 @@
+#!/bin/sh
+# Spawned by the doorman mod in session.start: owns the request FIFO in $1 and
+# prints each request line for the mod to read. See docs/spec.md § Request protocol.
+set -eu
+
+dir=$1
+umask 077
+mkdir -p "$dir"
+chmod 700 "$dir"
+rm -f "$dir/req"
+mkfifo "$dir/req"
+echo $$ >"$dir/listener.pid"
+
+# Read-write, so the read end never sees EOF and no line is lost between writers.
+exec 3<>"$dir/req"
+while IFS= read -r line <&3; do
+  printf '%s\n' "$line"
+done

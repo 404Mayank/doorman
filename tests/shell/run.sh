@@ -1,0 +1,186 @@
+#!/bin/sh
+# Plumbing tests for bin/: the listener, the shim, the askpass helper and the reply
+# writer, with a scripted stand-in for the mod and a fake real sudo. No real sudo runs.
+# Run from the repo root: sh tests/shell/run.sh  (each case runs under `bash --posix` and `bash`).
+set -u
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+bin=$root/bin
+failures=0
+cases=0
+
+check() { # name, condition result (0 = pass)
+  cases=$((cases + 1))
+  if [ "$2" -eq 0 ]; then
+    printf 'ok   %s [%s]\n' "$1" "$SH"
+  else
+    printf 'FAIL %s [%s]\n' "$1" "$SH"
+    failures=$((failures + 1))
+  fi
+}
+
+setup() {
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/real"
+  # The fake real sudo prints each argument in brackets.
+  cat >"$tmp/real/sudo" <<'FAKE'
+#!/bin/sh
+printf 'REAL'
+for arg do printf ' [%s]' "$arg"; done
+printf '\n'
+FAKE
+  chmod +x "$tmp/real/sudo"
+  export DOORMAN_DIR="$tmp/doorman"
+  export PATH="$bin:$tmp/real:/usr/bin:/bin"
+  mkfifo "$tmp/out"
+  $SH "$bin/doorman-listen" "$DOORMAN_DIR" >"$tmp/out" &
+  listener=$!
+  exec 5<"$tmp/out"
+  # Wait for the listener's pidfile.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$DOORMAN_DIR/listener.pid" ] && break; sleep 0.1; done
+}
+
+teardown() {
+  exec 5<&-
+  kill "$listener" 2>/dev/null
+  wait "$listener" 2>/dev/null
+  rm -rf "$tmp"
+}
+
+# Reads one request line from the listener and answers it with $1 (printf format).
+respond() {
+  IFS= read -r request <&5
+  set -- "$1" $request
+  printf "$1" | $SH "$bin/doorman-reply" "$DOORMAN_DIR/$4"
+  last_type=$2
+  last_pid=$3
+  last_fifo=$4
+}
+
+run_cases() {
+  setup
+  # exec: -n dropped, -A -k added.
+  $SH "$bin/sudo" -n -u root true >"$tmp/o" 2>&1 &
+  respond 'exec 0\n'
+  wait $!
+  [ "$(cat "$tmp/o")" = 'REAL [-A] [-k] [-u] [root] [true]' ]
+  check 'exec drops the listed words and adds -A -k' $?
+  [ "$last_type" = approve ]
+  check 'the request names its type' $?
+
+  # The requester holds its reply FIFO while it waits, and its argv is in /proc.
+  $SH "$bin/sudo" 'a b' >"$tmp/o" 2>&1 &
+  shim=$!
+  IFS= read -r request <&5
+  set -- $request
+  held=1
+  for fd in /proc/"$2"/fd/*; do [ "$(readlink "$fd")" = "$DOORMAN_DIR/$3" ] && held=0; done
+  check 'the requester holds its FIFO' $held
+  tr '\0' '\n' <"/proc/$2/cmdline" | tail -n 1 | grep -qx 'a b'
+  check 'the argv is readable from /proc' $?
+  printf 'exec\n' | $SH "$bin/doorman-reply" "$DOORMAN_DIR/$3"
+  wait $shim
+  [ "$(cat "$tmp/o")" = 'REAL [-A] [-k] [a b]' ]
+  check 'exec with no drops keeps words with spaces' $?
+
+  # Arguments with newlines survive the rebuild.
+  $SH "$bin/sudo" -n "$(printf 'x\ny')" >"$tmp/o" 2>&1 &
+  respond 'exec 0\n'
+  wait $!
+  [ "$(cat "$tmp/o")" = "$(printf 'REAL [-A] [-k] [x\ny]')" ]
+  check 'arguments with newlines survive' $?
+
+  # Nothing the shim leaves behind holds its output open: a reader of the pipe
+  # (like Claude's Bash tool) sees EOF as soon as sudo is done.
+  ( sleep 0.3; respond 'exec\n' ) &
+  responder=$!
+  start=$(date +%s)
+  piped=$(DOORMAN_WAIT=5 $SH "$bin/sudo" true)
+  wait $responder
+  [ "$piped" = 'REAL [-A] [-k] [true]' ] && [ $(($(date +%s) - start)) -le 2 ]
+  check 'the output pipe closes when sudo is done' $?
+
+  # pass runs the real sudo unchanged.
+  $SH "$bin/sudo" -V >"$tmp/o" 2>&1 &
+  respond 'pass\n'
+  wait $!
+  [ "$(cat "$tmp/o")" = 'REAL [-V]' ]
+  check 'pass runs the real sudo unchanged' $?
+
+  # deny prints the note and never runs sudo.
+  $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e" &
+  respond 'deny\ndoorman: denied by user: not now\n'
+  wait $!
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && [ "$(cat "$tmp/e")" = 'doorman: denied by user: not now' ]
+  check 'deny prints the note, exits 1 and runs nothing' $?
+
+  # Concurrent requests each get their own answer.
+  jobs=
+  for n in 1 2 3; do
+    $SH "$bin/sudo" "job$n" >"$tmp/o$n" 2>&1 &
+    jobs="$jobs $!"
+  done
+  respond 'exec\n'
+  respond 'exec\n'
+  respond 'exec\n'
+  wait $jobs
+  [ "$(cat "$tmp/o1" "$tmp/o2" "$tmp/o3" | sort)" = "$(printf 'REAL [-A] [-k] [job1]\nREAL [-A] [-k] [job2]\nREAL [-A] [-k] [job3]')" ]
+  check 'concurrent requests each get their own answer' $?
+
+  # The askpass helper prints the password on ok, and fails on deny.
+  $SH "$bin/doorman-askpass" '[sudo] password for x: ' >"$tmp/o" 2>&1 &
+  respond 'ok\nsecret\n'
+  wait $!
+  [ "$(cat "$tmp/o")" = secret ] && [ "$last_type" = password ]
+  check 'the helper prints the password on ok' $?
+  $SH "$bin/doorman-askpass" 'prompt' >"$tmp/o" 2>"$tmp/e" &
+  respond 'deny\ndoorman: no\n'
+  wait $!
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && [ "$(cat "$tmp/e")" = 'doorman: no' ]
+  check 'the helper fails on deny' $?
+
+  # The watchdog answers when nothing does.
+  start=$(date +%s)
+  DOORMAN_WAIT=1 $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e"
+  status=$?
+  IFS= read -r request <&5
+  [ $status -eq 1 ] && grep -q 'no answer' "$tmp/e" && [ $(($(date +%s) - start)) -le 3 ]
+  check 'the watchdog gives up after DOORMAN_WAIT' $?
+  sleep 0.2
+  [ -z "$(find "$DOORMAN_DIR" -name 'r.*')" ]
+  check 'requesters remove their FIFOs' $?
+
+  # Replying to a requester that has gone returns at once and creates nothing.
+  start=$(date +%s)
+  printf 'exec\n' | $SH "$bin/doorman-reply" "$DOORMAN_DIR/r.gone"
+  status=$?
+  [ $status -ne 0 ] && [ ! -e "$DOORMAN_DIR/r.gone" ] && [ $(($(date +%s) - start)) -le 1 ]
+  check 'a reply to a gone requester fails fast and creates no file' $?
+  mkfifo "$DOORMAN_DIR/r.unread"
+  printf 'exec\n' | timeout 2 $SH "$bin/doorman-reply" "$DOORMAN_DIR/r.unread"
+  check 'a reply to a FIFO nobody reads does not block' $?
+
+  # Without DOORMAN_DIR the shim is plain sudo.
+  ( unset DOORMAN_DIR; $SH "$bin/sudo" -k true ) >"$tmp/o" 2>&1
+  [ "$(cat "$tmp/o")" = 'REAL [-k] [true]' ]
+  check 'without DOORMAN_DIR the shim runs the real sudo unchanged' $?
+
+  # A dead listener means an immediate deny, never a fall-through.
+  kill "$listener"
+  wait "$listener" 2>/dev/null
+  start=$(date +%s)
+  $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e"
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "isn't running" "$tmp/e" && [ $(($(date +%s) - start)) -le 1 ]
+  check 'a dead listener denies at once' $?
+  teardown
+}
+
+for SH in 'bash --posix' bash; do
+  run_cases
+done
+
+printf '%s cases, %s failed\n' "$cases" "$failures"
+[ "$failures" -eq 0 ]
