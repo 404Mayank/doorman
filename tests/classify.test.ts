@@ -127,6 +127,13 @@ describe('sudo-only (D21) is narrow', () => {
     'sudo systemctl restart x 2>&1',
     'sudo apt install x >/dev/null 2>&1',
     "sudo tee /etc/x <<'EOF' && sudo b\nbody\nEOF",
+    'sudo --user root true',
+    'sudo --user=root true',
+    'sudo --non-interactive true',
+    'sudo --non true',
+    'sudo -uroot true',
+    'sudo kill %1',
+    'sudo a &>>/dev/null',
   ]
   for (const command of yes) {
     test(`yes: ${JSON.stringify(command)}`, () => {
@@ -187,10 +194,31 @@ describe('sudo-only (D21) is narrow', () => {
     'sudo nohup bash',
     'sudo -h bash',
     'sudo find / -exec sh {} +',
+    // sudo takes any unambiguous long-option prefix (verified: `sudo --vers` prints the version).
+    'sudo --sh',
+    'sudo --log',
+    'sudo --ed /etc/x',
+    'sudo --us root -s',
+    'sudo --user=root --shell',
+    'sudo --host bash',
+    'sudo -u bash ls',
+    'sudo --pre x',
+    'sudo --nonsense x',
+    'sudo -E make install',
+    'sudo --preserve-env=PATH make install',
+    'sudo -uroot -Es',
   ]
   for (const command of no) {
     test(`no: ${JSON.stringify(command)}`, () => {
       expect(classify(command).isSudoOnly).toBe(false)
+    })
+  }
+})
+
+describe('redirects outside the harmless set are not strict', () => {
+  for (const command of ['sudo a 2>&1x', 'sudo a >&-', 'sudo a 2>&10', 'sudo a >/dev/nullx', 'sudo a >| /dev/null', "sudo tee x <<'EOF'\r\nb\r\nEOF\r\n"]) {
+    test(JSON.stringify(command), () => {
+      expect(classify(command).isStrict).toBe(false)
     })
   }
 })

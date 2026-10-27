@@ -78,6 +78,7 @@ A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set
 1. Finds the real sudo: the next `sudo` on `PATH` after the shim's own folder.
 2. Finds its Bash run: walks `/proc` parents up to the shell whose parent is Claude Code (the run's top shell). With no `DOORMAN_DIR`, or no such ancestor (not started from Claude's Bash), it execs the real sudo unchanged.
 3. Passes through, with no approval, invocations that never authenticate: `-k`, `-K`, `-V` and `-h` on their own.
+   Refuses `-S`/`--stdin` and `-A`/`--askpass`, including their long-option prefixes. They'd take the password from somewhere other than doorman, and `sudo -S … <<< guess` is a password guess that counts toward pam_faillock.
 4. Sends the mod an approval request: its pid, the top shell's pid, and its argv. The mod matches the top shell's cmdline to a recorded Bash call.
 5. Waits for the reply:
    - `ok`: exec the real sudo with `-A -k` added and `-n` removed. Same pid, so the helper's parent is the approved pid.

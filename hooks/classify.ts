@@ -43,13 +43,21 @@ const RESERVED = new Set([
 // Commands that hand root an arbitrary program. A sudo with one anywhere in what it
 // runs is never sudo-only (best effort: an editor or pager can spawn a shell too).
 const ROOT_SHELL = /^(sh|bash|zsh|dash|ksh|mksh|fish|csh|tcsh|busybox|su|sudo|env|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|node|php[0-9.]*|lua[0-9.]*)$/
-// sudo's short options that take an argument, and its long ones written without `=`.
+// sudo's short options that take an argument, and the ones a sudo-only command may
+// not use: a root shell or editor (-s, -i, -e) or the caller's environment (-E).
 const SUDO_SHORT_WITH_ARGUMENT = new Set(['u', 'g', 'p', 'C', 'D', 'R', 'T', 'U', 'r', 't'])
+const SUDO_SHORT_EXCLUDED = new Set(['s', 'i', 'e', 'E'])
+// sudo 1.9's long options. getopt_long takes any unambiguous prefix (`--sh` is `--shell`).
+const SUDO_LONG = [
+  'askpass', 'background', 'bell', 'chdir', 'chroot', 'close-from', 'command-timeout', 'edit',
+  'group', 'help', 'host', 'list', 'login', 'non-interactive', 'other-user', 'preserve-env',
+  'preserve-groups', 'prompt', 'remove-timestamp', 'reset-timestamp', 'role', 'set-home', 'shell',
+  'stdin', 'type', 'user', 'validate', 'version',
+]
 const SUDO_LONG_WITH_ARGUMENT = new Set([
-  '--user', '--group', '--prompt', '--close-from', '--chdir', '--chroot', '--role', '--type',
-  '--other-user', '--command-timeout', '--host',
+  'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'other-user', 'prompt', 'role', 'type', 'user',
 ])
-const SUDO_LONG_SHELL = new Set(['--shell', '--login', '--edit'])
+const SUDO_LONG_EXCLUDED = new Set(['shell', 'login', 'edit', 'preserve-env'])
 
 const PLAIN = /[A-Za-z0-9_.\/:=@%+,-]/
 const BOUNDARY = /^(?:[ \t\n;&|<>]|$)/
@@ -80,7 +88,10 @@ const isBareSudo = (simple: Simple): boolean => {
   if (simple.assignments > 0) return false
   if (first === undefined || !first.isPlain || first.text !== 'sudo') return false
 
-  // Walk sudo's options to the command it runs.
+  // A shell anywhere in what sudo runs, option arguments included, rules it out.
+  if (!simple.words.slice(1).every(word => !ROOT_SHELL.test(basename(word.text)))) return false
+
+  // Walk sudo's options as its parser does, to find -s, -i, -e or -E.
   let at = 1
   while (at < simple.words.length) {
     const text = simple.words[at]?.text ?? ''
@@ -89,16 +100,19 @@ const isBareSudo = (simple: Simple): boolean => {
       break
     }
     if (text.startsWith('--')) {
-      const name = text.split('=')[0] ?? text
-      if (SUDO_LONG_SHELL.has(name)) return false
-      at += SUDO_LONG_WITH_ARGUMENT.has(text) ? 2 : 1
+      const [given = '', ...value] = text.slice(2).split('=')
+      const matches = SUDO_LONG.filter(name => name.startsWith(given))
+      const name = SUDO_LONG.includes(given) ? given : matches.length === 1 ? matches[0] : undefined
+      // Unknown or ambiguous: sudo refuses it, and doorman doesn't guess.
+      if (name === undefined || SUDO_LONG_EXCLUDED.has(name)) return false
+      at += SUDO_LONG_WITH_ARGUMENT.has(name) && value.length === 0 ? 2 : 1
       continue
     }
     if (!text.startsWith('-') || text === '-') break
     const flags = text.slice(1)
     let takesNext = false
     for (const [index, flag] of [...flags].entries()) {
-      if (flag === 's' || flag === 'i' || flag === 'e') return false
+      if (SUDO_SHORT_EXCLUDED.has(flag)) return false
       if (SUDO_SHORT_WITH_ARGUMENT.has(flag)) {
         // The argument is the rest of this word, or the next word.
         takesNext = index === flags.length - 1
@@ -107,7 +121,7 @@ const isBareSudo = (simple: Simple): boolean => {
     }
     at += takesNext ? 2 : 1
   }
-  return simple.words.slice(at).every(word => !ROOT_SHELL.test(basename(word.text)))
+  return true
 }
 
 const basename = (path: string): string => path.slice(path.lastIndexOf('/') + 1)

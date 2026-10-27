@@ -24,6 +24,10 @@ Probe: a helper that logs `/proc/$PPID/status`, prints to stderr and exits 1, ru
 
 The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them without a password). sudo runs those commands without calling the askpass helper. Only the shim's approval step (D17) sees them.
 
+## sudo option parsing (verified 2026-10-28, sudo 1.9.17p2)
+
+sudo accepts any unambiguous prefix of a long option: `sudo --vers` prints the version, so `sudo --sh` is `sudo --shell`. Anything that reads sudo's options has to resolve prefixes too (`SUDO_LONG` in `hooks/classify.ts`).
+
 ## pam_faillock locks sudo after failed attempts (verified 2026-10-27)
 
 `/etc/pam.d/system-auth` uses `pam_faillock`, and `/etc/security/faillock.conf` is all defaults: lock after 3 failures within 15 min, for 10 min. These are pam_faillock's documented defaults, not read from a file. `faillock --user $USER` lists the failures without root.
