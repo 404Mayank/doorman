@@ -26,7 +26,7 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 
 ## sudo option parsing (verified 2026-10-28, sudo 1.9.17p2)
 
-- sudo accepts any unambiguous prefix of a long option: `sudo --vers` prints the version, so `sudo --sh` is `sudo --shell`. Anything that reads sudo's options has to resolve prefixes too (`SUDO_LONG` in `hooks/classify.ts`).
+- sudo accepts any unambiguous prefix of a long option: `sudo --vers` prints the version, so `sudo --sh` is `sudo --shell`. Anything that reads sudo's options has to resolve prefixes too (`parseSudoArgs` in `hooks/sudo-options.ts`).
 - From sudo's source, parse_args.c (read, not run): a `VAR=value` word before the command is taken as an environment setting, and option parsing continues after it, so `sudo A=1 -s` is a root shell. `-h` on its own takes the next word as a host when that word isn't an option, and sudoers accepts the local hostname, so `sudo -h <hostname> -s` is a root shell too. `-a` and `-c` are in the option table but compiled out on Linux.
 
 ## pam_faillock locks sudo after failed attempts (verified 2026-10-27)
@@ -44,7 +44,7 @@ Consequence: a deny or timeout must end before sudo reaches PAM, which is why th
 Run with `claude --plugin-dir <repo>` in a second terminal session.
 
 - **`PATH` reaches Bash.** A `PATH` prepended with `$.env.set` in `session.start` comes first in every Bash call, in a fresh session, after `/clear` and after `/reload-plugins`. The shell snapshot doesn't contain it, so Claude Code applies its own `PATH` after sourcing the snapshot. The result doesn't depend on timing.
-- **Process tree.** Every Bash call, including parallel calls and `run_in_background`, runs in its own top shell, and that shell's parent is the `claude` process. A `$.process.run` child's parent is the same `claude` process, so the listener learns Claude Code's pid from `$PPID`.
+- **Process tree.** Every Bash call, including parallel calls and `run_in_background`, runs in its own top shell, and that shell's parent is the `claude` process. A `$.process.run` child's parent is the same `claude` process, so the mod learns Claude Code's pid from that child's `$PPID`.
 - **`tool.check` in a terminal.** The input is `{ approver: 'person' }`, with no `agentId`, `ceiling` or `isReadOnly`. In auto mode, `next(e)` resolves to `{ decision: 'ask', reason }` with no `rule`, `hook`, `setting` or `plugin`, before the auto-mode classifier decides. So D21's plain-mode-ask test matches. Manual mode gives the same verdict and then shows the dialog.
 - **Reloads.** `/reload-plugins` and `/clear` don't rerun `session.start` while the module is unchanged (verified 2026-10-28; an env counter stayed at 1). The one rerun seen came with a hot reload after a file in the `--plugin-dir` folder changed **(inferred from timing)**. So a listener spawned in `session.start` lives as long as the module. Env set by an earlier run stays.
 - **`/proc` from the mod.** `$.fs.read` reads `/proc/<pid>/status` and `cmdline`. `$.fs.list('/proc/<pid>/fd')` lists fds, and `$.fs.stat(<fd>, { resolve: true }).realPath` gives the target: a FIFO a child holds shows as its path. `$.fs.stat` on a FIFO answers `kind: "other"`. `$XDG_RUNTIME_DIR` is listable. None of these asked for permission (verified 2026-10-28).
@@ -67,13 +67,13 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 
 - A hooks module may import only the plugin's own files, through `import` declarations. A module that uses `import()` doesn't load. It has no Node or DOM, and `claude-code` is types only at run time. So there are no npm packages: a shell tokenizer must be written or vendored as plugin files.
 - A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
-- Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes the skill's `types/claude-code.d.ts`.
+- Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
 - `InputProps` has no mask prop. A masked field has to show bullets and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
 - `$.env.set` changes the environment of every Bash child started afterwards, and returns `{}` on success.
-- **Pane focus.** `$.ui.open({ focus: true })` is a request: the surface focuses the pane only while the prompt has the keys over an empty composer. In a live session the doorman pane opened unfocused, and keys went to Claude's composer until ctrl+x Tab (verified 2026-10-28). The band is focused the same way.
+- **Pane focus.** `$.ui.open({ focus: true })` is a request: the surface focuses the pane only while the prompt has the keys over an empty composer. In a live session the doorman pane opened unfocused when stray text sat in the composer, and keys went to Claude's composer until ctrl+x Tab. It opened focused when the composer was empty (both 2026-10-28). The band is focused the same way.
 - **Other plugins can see the password.** `$.process.run` raises a `process.run` event carrying `init.stdin`, and pane typing raises `ui.input` with its `value`. A hook in another installed plugin can read both (from the types).
 - **Test kit.** A test's own `$` has no `fs` or `process`. Hooks a test registers do answer the plugin's calls: `on('fs.read' | 'fs.list' | 'fs.stat' | 'process.run' | 'env.get' | 'env.set', …)` answering `{ value }`, and `process.spawn` as an async generator. `mock.env(on, …)` didn't answer `$.env.get` in a `session.start` test (unverified why); direct `env.get` and `env.set` hooks work.
 - `$.ui.ask` uses the engine's AskUserQuestion dialog. It rejects when dismissed and under `-p`.

@@ -23,14 +23,14 @@ Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder
 - the 90 s timeout fires;
 - below 110 columns the band opens the pane.
 
-Next: M2 (password entry, remembering, the lockout check). The build plan is in the session's plan file; § Approval and § Password in spec.md describe the target.
+Next: M2, password entry, remembering and the lockout check. Its target is spec.md § Password and § Prompt pane, plus decisions D15, D26.
 
 Gate check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it.
 
-The design in [spec.md](./spec.md) is agreed (decisions D15–D22).
+The design in [spec.md](./spec.md) is agreed (decisions in [decisions.md](./decisions.md)).
 
 Checks still to run against the real thing:
-- Whether matching a top shell's cmdline to the recorded Bash call is reliable (D18). Distinct shell pids per call are verified.
+- Matching a top shell to its Bash call works live for single calls (2026-10-28). Not yet seen: matching while several different Bash calls run in parallel. Identical commands in parallel are unmatched by design (D18).
 - How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
 - Whether a sudo that skips the shim and is denied at the helper is recorded by `faillock`.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
@@ -38,13 +38,11 @@ Checks still to run against the real thing:
 - Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
 - Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane. A `touch` of a hooks file didn't visibly reload the module (2026-10-28), so test it with a real content change.
 
-Planned build order:
-1. Scaffold `.claude-plugin/plugin.json` and `hooks/hooks.json` (`{ "modules": ["./register.tsx"] }`), plus a LICENSE.
-2. The classifier, tests first (`tests/classify.test.ts`).
-3. The gate and the call recorder, with subagent and no-approver cases.
-4. The listener, the shim and the helper, with their request and reply protocol.
-5. The prompt pane: approval per run, password, deny with a note, timeout, remembering, the faillock check.
-6. `claude plugin validate`, `tsc -p`, `claude plugin test`.
+Build order:
+1. Done: scaffold; classifier; gate and call recorder.
+2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
+3. Next: M2, password entry and holding (D26), remembering (D15), wrong-password retry, the lockout check, `userConfig`, and arming D21 (D28). It ends with a live check that needs the user to type their password.
+4. Then: cross-session remembering in the keyring (D16).
 
 Later: `allowSubagents`; a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
 
@@ -83,8 +81,8 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | Doc | What it is | Authoritative for |
 |:---|:---|:---|
 | [AGENTS.md](../AGENTS.md) | Auto-loaded entry file | Entry point, guardrails |
-| [DOCS.md](./DOCS.md) | This hub | Discoverability, current state, build order |
-| [spec.md](./spec.md) | Behavior spec | Gate, pane flow, reply protocol, options, security model |
+| [DOCS.md](./DOCS.md) | This hub | Discoverability, current state, build order, open checks |
+| [spec.md](./spec.md) | Behavior spec | Security model, classifier, gate, request protocol, verification, shim, approval, password, pane, options |
 | [decisions.md](./decisions.md) | Decision record | Agreed and replaced decisions, rejected options |
 | [gotchas.md](./gotchas.md) | Verified facts | sudo/askpass behavior, machine facts, mod-API limits |
 | [conventions.md](./conventions.md) | Working rules | Use of cc-askpass, verifying against the Claude Code docs |

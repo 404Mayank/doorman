@@ -14,10 +14,10 @@ So nothing that stores a password is a security boundary. By default doorman hol
 
 Residual risks:
 - Any program running as the user can open the pane and receive what is typed, or fake a prompt. The verified asker line helps, but a program timed to imitate sudo can still spoof it.
-- A sudo that skips the shim (an absolute `/usr/bin/sudo`, or a script that resets `PATH`) still reaches the pane through `SUDO_ASKPASS` as long as `DISPLAY` is set. But a deny there happens at sudo's PAM step, so it can count as a failed login ([gotchas](./gotchas.md#pam_faillock-locks-sudo-after-failed-attempts-verified-2026-10-27)).
+- A sudo that skips the shim (an absolute `/usr/bin/sudo`, or a script that resets `PATH`) gets no doorman prompt. Without `SUDO_ASKPASS` (D25) and with no tty, it fails with "a terminal is required" before PAM. If the user's own environment sets `SUDO_ASKPASS`, sudo uses that helper instead.
 - Once an approved sudo has authenticated, sudo's own credential cache lets another sudo in the same Bash run (only that run, [gotchas](./gotchas.md#sudos-credential-cache-stays-inside-one-bash-call-verified-2026-10-27)) skip the password. The shim passes `-k`, so only a sudo that skips the shim can use the cache.
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
-- A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). Check before arming D21.
+- A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). D28 arms D21 only after a verified shim request from a matched run, which shows that a bare `sudo` reaches the shim.
 - D21's root-shell exclusion is best effort: an editor or pager that sudo runs can still spawn a shell, and the doorman prompt is then the only review.
 - `su`, `doas` and polkit tools can't use the pane. On the dev machine, `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open hyprpolkitagent's dialog outside the CLI.
 
@@ -40,7 +40,7 @@ Residual risks:
 2. Sets, with `$.env.set`:
    - `PATH`: prepends `<root>/bin`, unless it's already there. This reaches every Bash call (verified 2026-10-28);
    - `DOORMAN_DIR`;
-   - `DOORMAN_WAIT`, the requester's watchdog: the timeout plus 15 s.
+   - `DOORMAN_WAIT`, the requester's watchdog in seconds: the prompt timeout plus a margin, so the prompt's own timeout answers first.
 
    `SUDO_ASKPASS` is not set globally. Only the shim sets it, for the sudo it execs. A sudo that skips the shim then fails as it would anyway ("a terminal is required"), before PAM, instead of costing a faillock strike.
 3. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
@@ -54,7 +54,7 @@ Residual risks:
 | Directory, mode 0700 | `$XDG_RUNTIME_DIR/doorman/<claude pid>/`: `req` (FIFO), `listener.pid`, reply FIFOs `r.<pid>.<random>` |
 | Request | One line on `req`: `approve <pid> r.<id>` (shim) or `password <pid> r.<id>` (askpass helper). Under PIPE_BUF, so writes are atomic; writers open `req` read-write, so they never block. Nothing else is in a request |
 | Requester | `bin/doorman-lib.sh`: creates its reply FIFO and holds it open on fd 4, writes the line, waits for the reply. Its watchdog (`DOORMAN_WAIT`) answers "no answer" itself, and keeps none of the caller's stdio, so the Bash call can end |
-| Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` (2 s timeout). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
+| Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` with a short timeout (`send` in `hooks/register.ts`). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
 | Listener down | The requester checks `req` and the pidfile (`kill -0`) and denies at once: "doorman isn't running". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
 
 ## Verification (D17)
@@ -95,8 +95,9 @@ A line that isn't strict returns no findings and is never sudo-only.
 
 | Classifier finds | Caller | Result |
 |:---|:---|:---|
-| `su`, `pkexec`, `run0` or `doas` as a command word of a strict line | anyone | deny: "cannot take a password here; use sudo" |
-| sudo, in a strict line | subagent or teammate (`agentId` set), or `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: "only the main session can use sudo" |
+| `su`, `pkexec`, `run0` or `doas` as a command word of a strict line | anyone | deny: `SU_FAMILY_DENY` in `hooks/gate.ts`, which points to sudo |
+| sudo, in a strict line | subagent or teammate (`agentId` set) | deny: `SUBAGENT_DENY` in `hooks/gate.ts` |
+| sudo, in a strict line | `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: `NO_PERSON_DENY` in `hooks/gate.ts` |
 | `isSudoOnly` (`sudo pacman -S foo`, `sudo a && sudo b`; not `sudo -i` or `sudo bash …`) | main loop with a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
 | anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), not strict, or nothing | main loop with a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
 
@@ -165,8 +166,8 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
   - a deny-reason `Input`, where Enter denies;
   - Approve and Deny buttons.
 - **Queue:** one request at a time.
-- **Opening:** the pane opens with focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.
-- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28: it usually doesn't). So while the pane lacks the keyboard it says how to take it, ctrl+x then Tab or a click. Tab then walks the reason field and the buttons.
+- **Opening:** the pane opens and asks for focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.
+- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28: refused once stray text sat in the composer, granted when it was empty). So while the pane lacks the keyboard it says how to take it, ctrl+x then Tab or a click. Tab then walks the reason field and the buttons.
 - **Mobile:** no `Input` there, so it shows the buttons only. M2: Approve only while a password is held; otherwise deny with "password needed at the computer". Whether a mod pane reaches Remote Control is **(unverified)**.
 - **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, and whether the pane is placed. Never the password.
 

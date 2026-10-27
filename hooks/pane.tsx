@@ -1,5 +1,5 @@
 // The doorman prompt: a pane with the request, and a band above the prompt while the
-// pane can't be seated. See docs/spec.md § Approval. Draws from $.state, never the password.
+// pane can't be seated. See docs/spec.md § Prompt pane. Draws from $.state, never the password.
 
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
