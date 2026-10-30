@@ -41,7 +41,7 @@ export const askOptions = (prompt: PromptView) => ({ options: prompt.isPasswordH
 const clockTime = (time: number, offsetMs: number) => new Date(time + offsetMs).toISOString().slice(11, 19)
 
 // The request number in an approval question, which names its prompt.
-const ASKED = /^Run as root\? \(#(\d+), answer by /m
+const ASKED = /\nRun as root\? \(#(\d+), answer by \d\d:\d\d:\d\d\)$/
 export const askedPromptId = (question: string) => {
   const match = ASKED.exec(question)
   return match === null ? undefined : Number(match[1])
@@ -50,9 +50,11 @@ export const askedPromptId = (question: string) => {
 /** The approval question for Claude Code's dialog: short lines, since it's read on a phone too. */
 export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number) => {
   const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
+  // Claude wrote the command: one line here, so it can't pass for doorman's own lines.
+  const command = prompt.command?.replace(/\s*\n\s*/g, ' ⏎ ')
   return [
     sudo,
-    prompt.command === undefined ? "Not matched to a Bash command Claude ran: approve only if you expected it." : prompt.command === sudo.slice(2) ? undefined : `Claude ran: ${prompt.command}`,
+    command === undefined ? 'Not matched to a Bash command Claude ran: approve only if you expected it.' : command === sudo.slice(2) ? undefined : `Claude ran: ${command}`,
     prompt.sudos.length > 1 ? `Covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
     prompt.lockedUntil === undefined
       ? undefined

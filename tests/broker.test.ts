@@ -283,3 +283,16 @@ describe('held passwords do not outlive their use (review, 2026-10-30)', () => {
     expect(onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 4)).toEqual([{ fifo: 'r.51', text: 'ok\npw', pid: 51 }])
   })
 })
+
+test('a password typed at a run\'s password prompt is held for its later sudos, with remembering off', () => {
+  const both = run('sudo a && sudo b')
+  const { broker } = approve(undefined, { args: ['a'], run: both })
+  onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+  const ask = (pid: number, sudoPid: number, args: string[]) =>
+    onPassword(broker, { pid, fifo: `r.${pid}`, sudoPid, sudoArgs: ['-A', '-k', ...args], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T })
+  expect(ask(50, 10, ['a'])).toEqual([])
+  onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 3)
+  expect(broker.remembered).toBeUndefined()
+  onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 4, timeoutMs: T })
+  expect(ask(51, 11, ['b'])).toEqual([{ fifo: 'r.51', text: 'ok\npw', pid: 51 }])
+})

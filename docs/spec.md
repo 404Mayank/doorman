@@ -146,7 +146,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 
 The broker sends a password only when the request passes § Verification. Where it comes from:
 - typed in the password pane when sudo asks;
-- held for the current run, once an earlier sudo in it got it;
+- held for the current run, once it was typed for an earlier sudo in it (the run's verdict keeps it);
 - held in memory for `rememberMinutes` (D15);
 - or, opted in, from cross-session storage (D16).
 
@@ -175,7 +175,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`. It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
 - **Shows,** in short lines, since it's read on a phone too (user, 2026-10-30):
   - `$ sudo …`;
-  - "Claude ran: …", left out when it only repeats the `$` line, or "Not matched to a Bash command";
+  - "Claude ran: …", left out when it only repeats the `$` line, or "Not matched to a Bash command". Claude wrote that command, so its newlines become ⏎ and it can't pass for doorman's own lines. `askedPromptId` reads the request number from the last line only;
   - "Covers: …" when the command has more than one sudo;
   - a lock line when pam_faillock has locked the account;
   - "Password: remembered." or "Password, if sudo asks: type it at the computer.";
@@ -184,7 +184,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **The number** tells this question from a dialog an earlier request left up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
-- **The mod can't close the dialog.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
+- **The mod can't close the dialog.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended, without repeating the answer, which could be a mistyped password (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
 
 ### Password pane
 

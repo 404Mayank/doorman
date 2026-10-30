@@ -145,7 +145,11 @@ export const onAnswer = (
     if ('deny' in answer) return [deny(item.fifo, deniedNote(answer.deny))]
     const password = answer.password ?? (isHeld(broker, now) ? broker.remembered?.password : undefined)
     if (password === undefined || item.sudoPid === undefined) return [deny(item.fifo, deniedNote(''))]
-    if (answer.password !== undefined) remember(broker, answer.password, now)
+    if (answer.password !== undefined) {
+      remember(broker, answer.password, now)
+      // Held for the run too, so its later sudos don't ask again (spec § Password).
+      if (item.run !== undefined && broker.verdicts.get(item.run.id)?.kind === 'approved') broker.verdicts.set(item.run.id, { kind: 'approved', password: answer.password })
+    }
     return [sendPassword(broker, { pid: item.pid, fifo: item.fifo, sudoPid: item.sudoPid }, password)]
   }
 
@@ -192,7 +196,9 @@ export const onPassword = (
   const isRetry = last !== undefined
   if (isRetry) forgetWrong(broker, last.password)
   // A retry is never answered by itself.
-  const password = isRetry ? undefined : (broker.passwords.get(sudoPid) ?? (isHeld(broker, now) ? broker.remembered?.password : undefined))
+  const verdict = plan.run === undefined ? undefined : broker.verdicts.get(plan.run.id)
+  const runPassword = verdict?.kind === 'approved' ? verdict.password : undefined
+  const password = isRetry ? undefined : (broker.passwords.get(sudoPid) ?? runPassword ?? (isHeld(broker, now) ? broker.remembered?.password : undefined))
   if (password !== undefined) return [sendPassword(broker, { pid, fifo, sudoPid }, password)]
   broker.queue.push({ id: broker.nextId++, kind: 'password', pid, fifo, argv: plan.kept, drop: [], run: plan.run, sudoPid, lock, arrivedAt: now, expiresAt: now + timeoutMs, isRetry })
   return []

@@ -158,7 +158,8 @@ const askApproval = async (view: PromptView, now: number) => {
   if (answer === RETYPE) onForget(broker)
   const isApproved = answer === APPROVE || answer === RETYPE
   const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : { deny: answer === DENY ? '' : answer }, await io.now())
-  if (replies.length === 0) io.warn(`that sudo request had already ended, so the answer "${answer}" did nothing.`)
+  // Never echo the answer: Other's text could be a mistyped password, and notices are kept in the transcript.
+  if (replies.length === 0) io.warn('that sudo request had already ended, so your answer did nothing.')
   await send(replies)
   await syncUi()
 }
