@@ -61,8 +61,9 @@ Build order:
    6. Deny on the password pane: no faillock row (D29);
    7. the dialog on Remote Control: approve from the phone. A sudo that then needs a password waits for the computer;
    8. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
-   9. a timeout, then Claude retrying the same command: do the dialogs stack, and does the request number tell them apart?
-   10. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
+   9. in a terminal under 110 columns, press 1 at the band: the pane opens, with the cursor in the field? Also send a one-word message while the pane waits: it's held back once;
+   10. a timeout, then Claude retrying the same command: do the dialogs stack, and does the request number tell them apart?
+   11. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
 
    Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:
    - no permission prompt at session start;

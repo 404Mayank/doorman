@@ -173,14 +173,15 @@ One request at a time: the head of the broker's queue. An approve request is ask
 ### Approval dialog
 
 - **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`. It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
-- **Shows:**
+- **Shows,** in short lines, since it's read on a phone too (user, 2026-10-30):
   - `$ sudo …`;
-  - "Claude ran: …", or "Couldn't match this to a Bash command";
-  - "Approving covers: …" when the command has more than one sudo;
+  - "Claude ran: …", left out when it only repeats the `$` line, or "Not matched to a Bash command";
+  - "Covers: …" when the command has more than one sudo;
   - a lock line when pam_faillock has locked the account;
-  - whether a password is remembered;
-  - the seconds left as of when it was asked, since the dialog isn't redrawn.
-- **The question** ends "Approve this sudo? (request #N, …s left)". The number tells it from a dialog an earlier request left up.
+  - "Password: remembered." or "Password, if sudo asks: type it at the computer.";
+  - "Other: a deny reason for Claude, never your password.";
+  - "Run as root? (#N, answer by HH:MM:SS)". The dialog is never redrawn, so it gives a clock time rather than a countdown that wouldn't move. The zone is read once in `session.start` with `date +%z`.
+- **The number** tells this question from a dialog an earlier request left up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
 - **The mod can't close the dialog.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended.
@@ -203,8 +204,9 @@ One request at a time: the head of the broker's queue. An approve request is ask
   - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.
   - Enter in the field approves. An empty Enter or Approve uses the remembered password if there is one, and otherwise does nothing, since it could only cancel sudo. A retry prompt always shows the field.
   - The field is drawn only while the pane has the keyboard (`isFocused`). Until then the pane says to press ctrl+x then Tab before typing, so a password never goes into Claude's composer.
-- **Opening:** as a dialog (`PANE_OPTIONS`): it asks for focus, holds toasts while it shows, and asks for 10 rows when seated inline above the prompt. The surface docks it beside the transcript in fullscreen from 110 columns. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo needs your password" with a "Type password" button, and that press seats it at any width.
+- **Opening:** as a dialog (`PANE_OPTIONS`): it asks for focus, holds toasts while it shows, and asks for 10 rows when seated inline above the prompt. The surface docks it beside the transcript in fullscreen from 110 columns. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo needs your password · press 1" with a "Type password" button. Its `hotkey` is `1`, and a bare digit in an empty prompt presses a band Button, so no click or ctrl+x Tab is needed. That press is the person's own, so it seats the pane at any width. Whether the pane it opens gets the keyboard is **(unverified)**. The band itself can't hold the field: it has no `isFocused`, and nothing can focus it but a click or ctrl+x Tab.
 - **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28). One pane opened unfocused mid-turn with an empty composer (2026-10-30), while an earlier one mid-turn got the cursor. That one was inline, after `holdToasts` and `rows` were added, and the earlier one was docked. The cause is **unexplained**: if the pane keeps opening unfocused, first try `PANE_OPTIONS` without `holdToasts` and `rows`. The password field has `autoFocus`, and each new prompt also calls `$.ui.focus` on it, because a pane already holding the keyboard keeps its ring where it was. Focus should start in the password field, never on a button (user, 2026-10-30).
+- **One-word guard:** while a password is wanted, a one-word prompt typed at the terminal (`origin.kind` `composer`) is held back once with a `prompt.submit` `drop`, in case it's the password. The same send within 30 s goes through (`heldAt` in `hooks/register.ts`). Whether a dropped prompt reaches the prompt history file is **(unverified)**.
 - **Remote Control:** a pane doesn't show there (seen 2026-10-30), so a password can only be typed at the computer. A request that waits for one there times out without a faillock strike (D29). In the mobile element table (`e.surface === 'mobile'`) the pane offers Approve only while a password is held, and otherwise says "Password needed at the computer".
 - **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, whether the pane is placed, and the redraw counter. Never the password.
 

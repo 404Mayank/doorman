@@ -37,22 +37,27 @@ export const APPROVE = 'Approve'
 export const RETYPE = 'Approve, type password again'
 export const askOptions = (prompt: PromptView) => ({ options: prompt.isPasswordHeld ? [DENY, APPROVE, RETYPE] : [DENY, APPROVE], header: 'doorman sudo' })
 
-/** The approval question for Claude Code's dialog: drawn once, so it states the time left as of now. */
-export const approveQuestion = (prompt: PromptView, now: number) =>
-  [
-    `$ ${shellText(['sudo', ...prompt.argv])}`,
-    prompt.command === undefined ? "Couldn't match this to a Bash command Claude ran: approve only if you expected it." : `Claude ran: ${prompt.command}`,
-    prompt.sudos.length > 1 ? `Approving covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
+// A clock time as HH:MM:SS, `offsetMs` from UTC (the dialog is drawn once, so it states when, not how long).
+const clockTime = (time: number, offsetMs: number) => new Date(time + offsetMs).toISOString().slice(11, 19)
+
+/** The approval question for Claude Code's dialog: short lines, since it's read on a phone too. */
+export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number) => {
+  const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
+  return [
+    sudo,
+    prompt.command === undefined ? "Not matched to a Bash command Claude ran: approve only if you expected it." : prompt.command === sudo.slice(2) ? undefined : `Claude ran: ${prompt.command}`,
+    prompt.sudos.length > 1 ? `Covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
     prompt.lockedUntil === undefined
       ? undefined
-      : `Your account is locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command that needs no password can run.`,
-    prompt.isPasswordHeld ? 'Your password is remembered, so approving needs nothing more.' : 'If sudo asks for your password, type it in the doorman pane at the computer.',
-    'A reason typed under Other goes to Claude as the deny note: never type your password there.',
+      : `Locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset`' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command with no password runs.`,
+    prompt.isPasswordHeld ? 'Password: remembered.' : 'Password, if sudo asks: type it at the computer.',
+    'Other: a deny reason for Claude, never your password.',
     // The number tells this dialog from one left up by an earlier request; the mod can't close those.
-    `Approve this sudo? (request #${prompt.id}, ${secondsLeft(prompt, now)}s left)`,
+    `Run as root? (#${prompt.id}, answer by ${clockTime(prompt.expiresAt, offsetMs)})`,
   ]
     .filter(line => line !== undefined)
     .join('\n')
+}
 
 // InputProps has no mask, so the field is drawn masked and the real text rebuilt from
 // each change. Each position gets its own braille cell (U+2801 onward), so the cells an
@@ -187,13 +192,16 @@ export const registerUi = (on: On, actions: Actions) => {
 
     return (
       <Box>
-        <Text>doorman: sudo needs your password ({secondsLeft(prompt, now)}s) </Text>
+        <Text>doorman: sudo needs your password ({secondsLeft(prompt, now)}s) · press 1 </Text>
         <Button
           key="open-doorman"
           variant="primary"
           label="Type password"
+          // A bare 1 in an empty prompt presses a band Button: no click or ctrl+x Tab needed.
+          hotkey="1"
           onPress={async () => {
-            // The person's own press: the pane is seated at any width.
+            // The person's own press: the pane is seated at any width, and with the prompt
+            // holding the keys over an empty composer it should get them (unverified).
             const opened = await $.ui.open(PANE_OPTIONS)
             await update($, placedState, () => opened.isPlaced)
           }}

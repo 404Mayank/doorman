@@ -43,6 +43,8 @@ let timeoutMs = 90_000
 let io: Io | undefined
 let context: { root: string; dir: string; claudePid: number } | undefined
 let account: { user: string; conf: FaillockConf } | undefined
+// The local clock's offset from UTC, for the time the approval question gives (`date +%z`).
+let utcOffsetMs = 0
 // A verified shim request from a matched run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
 // The password prompt the pane shows, and the approve prompt last put to the dialog.
@@ -141,7 +143,7 @@ const syncUi = async () => {
 // answer after the request ended does nothing. Other's text is the deny note; a dismissal denies.
 const askApproval = async (view: PromptView, now: number) => {
   if (io === undefined) return
-  const answer = await io.ask(approveQuestion(view, now), askOptions(view)).catch(() => DENY)
+  const answer = await io.ask(approveQuestion(view, now, utcOffsetMs), askOptions(view)).catch(() => DENY)
   if (answer === RETYPE) onForget(broker)
   const isApproved = answer === APPROVE || answer === RETYPE
   const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : { deny: answer === DENY ? '' : answer }, await io.now())
@@ -218,6 +220,8 @@ export const register: Register = (on, options) => {
     const dir = `${runtime}/doorman/${claudePid}`
     context = { root, dir, claudePid }
     const user = (await $.process.run(['id', '-un'])).stdout.trim()
+    const zone = /^([+-])(\d\d)(\d\d)$/.exec((await $.process.run(['date', '+%z'])).stdout.trim())
+    if (zone !== null) utcOffsetMs = (zone[1] === '-' ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3])) * 60_000
     const conf = parseFaillockConf(await $.fs.read('/etc/security/faillock.conf').then(String, () => ''))
     account = user === '' ? undefined : { user, conf }
     // Remembering needs ptrace_scope >= 1, so Claude's Bash can't read the mod's memory (D15).
@@ -291,6 +295,18 @@ export const register: Register = (on, options) => {
       })()
     })
     return started
+  })
+
+  // A password typed while doorman's prompt lacked the keyboard lands in Claude's input box.
+  // While a password is wanted, a one-word prompt from the composer is held back once;
+  // sending it again within 30 s sends it.
+  let heldAt: number | undefined
+  on('prompt.submit', async ($, e, next) => {
+    const now = await $.clock.now()
+    const isOneWord = /^\S+$/.test(e.text.trim())
+    if (e.origin.kind !== 'composer' || head(broker)?.kind !== 'password' || !isOneWord || (heldAt !== undefined && now - heldAt < 30_000)) return next(e)
+    heldAt = now
+    return { drop: "doorman is waiting for your sudo password, and this one-word message may be it, so it wasn't sent. Type the password in doorman's prompt; to send this to Claude, send it again." }
   })
 
   on('tool.check', { tool: 'Bash' }, async ($, e, next) => {

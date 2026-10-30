@@ -1,7 +1,8 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { APPROVE, DENY, RETYPE, maskOf, unmask } from '../hooks/pane'
+import { APPROVE, DENY, RETYPE, approveQuestion, maskOf, unmask } from '../hooks/pane'
+import type { PromptView } from '../types'
 
 // The engine beneath doorman, stood in for: env, processes, /proc, the question dialog and the pane.
 const PANE = {
@@ -45,9 +46,11 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' } as Record<string, string>)[e.name] }))
   on('env.set', () => ({ value: {} }))
   on('ui.log', () => ({ value: undefined }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
   on('process.run', (_, e) => {
     if (e.argv[0] === 'sh') return ran('100\n')
     if (e.argv[0] === 'id') return ran('zyrus\n')
+    if (e.argv[0] === 'date') return ran('+0530\n')
     if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'rm') return ran('')
     // By default only the helper, whose pid names its FIFO.
@@ -106,7 +109,7 @@ describe('approval in the question dialog', () => {
     await settle($)
     expect(world.asked).toHaveLength(1)
     expect(world.asked[0]?.question).toContain('$ sudo true')
-    expect(world.asked[0]?.question).toContain("Couldn't match")
+    expect(world.asked[0]?.question).toContain('Not matched to a Bash command')
     expect(world.asked[0]?.options).toEqual([DENY, APPROVE])
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'deny\ndoorman: denied by user\n' }])
   })
@@ -132,7 +135,7 @@ describe('approval in the question dialog', () => {
     stubOne(on, 'approve 10 r.10.5', shim, world)
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await settle($)
-    expect(world.asked[0]?.question).toContain('locked by pam_faillock')
+    expect(world.asked[0]?.question).toContain('Locked by pam_faillock')
   })
 
   test('a request whose process is not the shim is refused without asking', async ($, on) => {
@@ -290,7 +293,7 @@ describe('a sudo that needs a password', () => {
     await asked($, on, world, TWO)
     await typePassword($, 'pw')
     await settle($)
-    expect(world.asked[1]?.question).toContain('Your password is remembered')
+    expect(world.asked[1]?.question).toContain('Password: remembered.')
     expect(world.asked[1]?.options).toEqual([DENY, APPROVE, RETYPE])
     expect(replyTo(world, 51)).toEqual(['ok\npw\n'])
   })
@@ -364,5 +367,40 @@ describe('the password channel (D30)', () => {
     await asked($, on, world)
     await typePassword($, 'pw')
     expect(replyTo(world, 50)[0]).toContain('the check for other readers failed')
+  })
+})
+
+describe('the approval question', () => {
+  const view = (extra: Partial<PromptView> = {}): PromptView => ({
+    id: 4, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: Date.UTC(2026, 9, 30, 7, 0, 0), isRetry: false, waiting: 0, isPasswordHeld: false, ...extra,
+  })
+  test('is short, and drops a Claude ran that repeats the sudo', () => {
+    expect(approveQuestion(view(), 0, 0)).toBe(
+      ['$ sudo true', 'Password, if sudo asks: type it at the computer.', 'Other: a deny reason for Claude, never your password.', 'Run as root? (#4, answer by 07:00:00)'].join('\n'),
+    )
+    expect(approveQuestion(view({ command: 'make && sudo true' }), 0, 0)).toContain('\nClaude ran: make && sudo true\n')
+  })
+  test('gives the answer-by time in the local zone', () => {
+    expect(approveQuestion(view(), 0, (5 * 60 + 30) * 60_000)).toContain('answer by 12:30:00')
+  })
+})
+
+describe('the one-word guard', () => {
+  test('holds back a one-word prompt once while a password is wanted', async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE] })
+    await asked($, on, world)
+    const first = await $.prompt.submit({ text: 'hunter2', origin: { kind: 'composer' }, wait: false })
+    expect(first.drop).toContain('may be it')
+    const again = await $.prompt.submit({ text: 'hunter2', origin: { kind: 'composer' }, wait: false })
+    expect(again.drop).toBeUndefined()
+    const sentence = await $.prompt.submit({ text: 'run it again please', origin: { kind: 'composer' }, wait: false })
+    expect(sentence.drop).toBeUndefined()
+  })
+
+  test('lets everything through while no password is wanted', async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE] })
+    stubFlow(on, world, [])
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    expect((await $.prompt.submit({ text: 'hunter2', origin: { kind: 'composer' }, wait: false })).drop).toBeUndefined()
   })
 })
