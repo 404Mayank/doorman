@@ -49,10 +49,12 @@ export const registerUi = (on: On, actions: Actions) => {
   // What the person typed as a deny reason, per prompt. Not secret.
   const notes = new Map<number, string>()
 
-  const approve = (promptId: number) => {
-    const password = typed.get(promptId)
+  const approve = (prompt: PromptView) => {
+    const password = typed.get(prompt.id) || undefined
+    // A password prompt needs one: an empty Enter there would only cancel sudo.
+    if (prompt.kind === 'password' && password === undefined) return Promise.resolve()
     forgetTyped()
-    return actions.approve(promptId, password === '' ? undefined : password)
+    return actions.approve(prompt.id, password)
   }
   const deny = (promptId: number, note: string) => {
     forgetTyped()
@@ -119,7 +121,7 @@ export const registerUi = (on: On, actions: Actions) => {
             onInput={onPassword}
             onSubmit={(value: string) => {
               onPassword(value)
-              void approve(prompt.id)
+              void approve(prompt)
             }}
           />
         )}
@@ -135,7 +137,7 @@ export const registerUi = (on: On, actions: Actions) => {
         )}
         {!canApprove && <Text>Password needed at the computer: approve it there, or deny here.</Text>}
         <Box>
-          {canApprove && <Button key="approve" variant="primary" label="Approve" onPress={() => void approve(prompt.id)} />}
+          {canApprove && <Button key="approve" variant="primary" label="Approve" onPress={() => void approve(prompt)} />}
           {canApprove && <Text> </Text>}
           <Button key="deny" label="Deny" onPress={() => void deny(prompt.id, notes.get(prompt.id) ?? '')} />
         </Box>

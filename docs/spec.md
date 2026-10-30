@@ -179,7 +179,7 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 - **Password field:**
   - `InputProps` has no mask, so it's drawn as bullets and `unmask` rebuilds the real text from each change. Typing is assumed to happen at the end; an edit mid-way clears the field.
   - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.
-  - Enter in the field approves. An empty field approves with no password (a NOPASSWD command).
+  - Enter in the field approves. On an approve prompt, an empty field approves with no password (a NOPASSWD command). On a password prompt, an empty Enter or Approve does nothing, since it could only cancel sudo.
   - The field is drawn only while the pane has the keyboard (`isFocused`). Until then the pane says to press ctrl+x then Tab before typing, so a password never goes into Claude's composer.
 - **Queue:** one request at a time.
 - **Opening:** the pane opens and asks for focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.
