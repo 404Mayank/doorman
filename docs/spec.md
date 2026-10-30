@@ -43,7 +43,7 @@ Residual risks:
 2. Sets, with `$.env.set`:
    - `PATH`: prepends `<root>/bin`, unless it's already there. This reaches every Bash call (verified 2026-10-28);
    - `DOORMAN_DIR`;
-   - `DOORMAN_WAIT`, the requester's watchdog in seconds: the prompt timeout plus a margin, so the prompt's own timeout answers first.
+   - `DOORMAN_WAIT`, the requester's watchdog in seconds: twice the prompt timeout plus a margin, so the prompt's own timeout answers first, even for a request asked late.
 
    `SUDO_ASKPASS` is not set globally. Only the shim sets it, for the sudo it execs. A sudo that skips the shim then fails as it would anyway ("a terminal is required"), before PAM, instead of costing a faillock strike.
 3. Reads, once:
@@ -146,7 +146,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **A deny or timeout covers the run.** Every later request in that run, queued or new, is denied with the same note (D21).
 - **Unmatched requests** (the run can't be matched, or has ended) are shown as such and need their own approval.
 - **A subagent's run** is denied (D5).
-- **Timeouts:** the `timeoutSeconds` option (§ Options, D27). They're counted from a request's arrival, so queued requests expire before the requester's watchdog.
+- **Timeouts:** the `timeoutSeconds` option (§ Options, D27), counted from a request's arrival. A request asked only after others, such as from parallel Bash calls, gets a full timeout from when it's asked, but at most twice the timeout from its arrival (`promote` in `hooks/broker.ts`, user, 2026-10-30). The requester's watchdog allows for that. Claude's Bash timeout still bounds a waiting call: when it ends the call, its requests are dismissed (run end).
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.
 - **Approve:** the shim gets `exec` and runs the real sudo with `-A -k`. If sudo asks for a password, § Password says where it comes from.
 
@@ -188,6 +188,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
   - a lock line when pam_faillock has locked the account;
   - "Password: remembered." or "Password, if sudo asks: type it at the computer.";
   - "Other: a deny reason for Claude, never your password.";
+  - "N more sudo request(s) wait after this one." when others are queued. One dialog at a time, so parallel Bash calls are asked one by one (user, 2026-10-30);
   - "Run as root? (#N, answer by HH:MM:SS)". The dialog is never redrawn, so it gives a clock time rather than a countdown that wouldn't move. The zone is read once in `session.start` with `date +%z`.
 - **The number** tells this question from a dialog an earlier request left up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
@@ -224,7 +225,7 @@ Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register
 
 | Option | Default | Meaning |
 |:---|:---|:---|
-| `timeoutSeconds` | 90 | Prompt timeout. `DOORMAN_WAIT` follows it, 15 s longer |
+| `timeoutSeconds` | 90 | Prompt timeout. `DOORMAN_WAIT` follows it: twice that, plus 15 s |
 | `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run. Off whatever the value when `/proc/sys/kernel/yama/ptrace_scope` is 0 or missing (D15) |
 | `rememberAcrossSessions` | off | Not built yet (D16): store the password across sessions in the Secret Service keyring (`secret-tool`); turning it on shows the warning, and it reports unavailable without a keyring |
 

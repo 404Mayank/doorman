@@ -87,12 +87,13 @@ describe('a run shares one decision', () => {
 })
 
 describe('time and run ends', () => {
-  test('a request times out counted from its arrival, queued or not, and the run is denied', () => {
+  test('a request times out, the one behind it gets a full timeout from then, and the run is denied', () => {
     const { broker } = approve()
     onApprove(broker, { pid: 11, fifo: 'r.11', args: ['x'], run: run('sudo x'), now: 10, timeoutMs: T })
     expect(onTick(broker, T - 1)).toEqual([])
     expect(onTick(broker, T)).toEqual([{ fifo: 'r.10', text: 'deny\ndoorman: approval timed out' }])
-    expect(onTick(broker, T + 10)).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: approval timed out' }])
+    expect(onTick(broker, T + 10)).toEqual([])
+    expect(onTick(broker, 2 * T)).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: approval timed out' }])
     expect(onApprove(broker, { pid: 12, fifo: 'r.12', args: ['true'], run: run('sudo true'), now: T + 20, timeoutMs: T })[0]?.text).toBe(
       'deny\ndoorman: approval timed out',
     )
@@ -101,7 +102,7 @@ describe('time and run ends', () => {
     const { broker } = approve()
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 0)
     onApprove(broker, { pid: 11, fifo: 'r.11', args: ['other'], run: run('sudo true'), now: 1, timeoutMs: T })
-    expect(onRunEnd(broker, 'run:sudo true')).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: the Bash command ended' }])
+    expect(onRunEnd(broker, 'run:sudo true', 1)).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: the Bash command ended' }])
     expect(head(broker)).toBeUndefined()
     expect(broker.plans.size).toBe(0)
     expect(broker.verdicts.size).toBe(0)
@@ -163,7 +164,7 @@ describe('ending a password request', () => {
   })
   test('a timeout and a run end deny it too', () => {
     expect(onTick(asked(), 2 + T)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: password prompt timed out' }])
-    expect(onRunEnd(asked(), 'run:sudo true')).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: the Bash command ended' }])
+    expect(onRunEnd(asked(), 'run:sudo true', 3)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: the Bash command ended' }])
   })
   test('a third request from one sudo is stopped without asking: one retry at most', () => {
     const { broker } = approve()
@@ -191,7 +192,7 @@ describe('remembering the password (D15)', () => {
   const typed = (broker = createBroker({ rememberMs: M })) => {
     const { broker: done } = approve(broker)
     onAnswer(done, head(done)?.id ?? -1, { approve: true, password: 'pw' }, 0)
-    onRunEnd(done, 'run:sudo true')
+    onRunEnd(done, 'run:sudo true', 1)
     return done
   }
   // A later run's sudo, approved with the field left empty.
@@ -208,7 +209,7 @@ describe('remembering the password (D15)', () => {
   test('the window does not slide with use, and a tick forgets it', () => {
     const broker = typed()
     later(broker, 10)
-    onRunEnd(broker, 'run:sudo id')
+    onRunEnd(broker, 'run:sudo id', 11)
     onTick(broker, M)
     expect(broker.remembered).toBeUndefined()
     expect(later(broker, M)).toEqual([])
@@ -295,4 +296,25 @@ test('a password typed at a run\'s password prompt is held for its later sudos, 
   expect(broker.remembered).toBeUndefined()
   onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 4, timeoutMs: T })
   expect(ask(51, 11, ['b'])).toEqual([{ fifo: 'r.51', text: 'ok\npw', pid: 51 }])
+})
+
+describe('a request asked after others (parallel Bash calls)', () => {
+  const two = () => {
+    const { broker } = approve()
+    onApprove(broker, { pid: 11, fifo: 'r.11', args: ['id'], run: run('sudo id'), now: 1_000, timeoutMs: T })
+    return broker
+  }
+  test('gets a full timeout from when it is asked', () => {
+    const broker = two()
+    onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 60_000)
+    expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 60_000 + T })
+  })
+  test('but no more than twice the timeout from its arrival', () => {
+    const broker = two()
+    onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, T + 5_000)
+    expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 1_000 + 2 * T })
+  })
+  test('a request asked at once keeps its first deadline', () => {
+    expect(head(two())?.expiresAt).toBe(T)
+  })
 })

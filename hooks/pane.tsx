@@ -61,6 +61,7 @@ export const approveQuestion = (prompt: PromptView, now: number, offsetMs: numbe
       : `Locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset`' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command with no password runs.`,
     prompt.isPasswordHeld ? 'Password: remembered.' : 'Password, if sudo asks: type it at the computer.',
     'Other: a deny reason for Claude, never your password.',
+    prompt.waiting > 0 ? `${prompt.waiting} more sudo request(s) wait after this one.` : undefined,
     // The number tells this dialog from one left up by an earlier request; the mod can't close those.
     `Run as root? (#${prompt.id}, answer by ${clockTime(prompt.expiresAt, offsetMs)})`,
   ]

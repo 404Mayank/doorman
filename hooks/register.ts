@@ -280,7 +280,8 @@ export const register: Register = (on, options) => {
     const path = (await $.env.get('PATH')) ?? ''
     if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
     await $.env.set('DOORMAN_DIR', dir)
-    await $.env.set('DOORMAN_WAIT', String(timeoutMs / 1000 + 15))
+    // A request asked late may run to twice the timeout from its arrival (promote in hooks/broker.ts).
+    await $.env.set('DOORMAN_WAIT', String((2 * timeoutMs) / 1000 + 15))
 
     // The listener lives as long as the module (docs/gotchas.md § Live spike).
     void (async () => {
@@ -342,7 +343,7 @@ export const register: Register = (on, options) => {
       return await next(e)
     } finally {
       running.delete(e.tool_use_id)
-      const replies = onRunEnd(broker, e.tool_use_id)
+      const replies = onRunEnd(broker, e.tool_use_id, await $.clock.now())
       if (replies.length > 0) {
         await send(replies)
         await syncUi()

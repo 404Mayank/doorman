@@ -392,6 +392,10 @@ describe('the approval question', () => {
     )
     expect(approveQuestion(view({ command: 'make && sudo true' }), 0, 0)).toContain('\nClaude ran: make && sudo true\n')
   })
+  test('says how many requests wait after it', () => {
+    expect(approveQuestion(view({ waiting: 2 }), 0, 0)).toContain('\n2 more sudo request(s) wait after this one.\nRun as root?')
+    expect(approveQuestion(view(), 0, 0)).not.toContain('wait after')
+  })
   test('gives the answer-by time in the local zone', () => {
     expect(approveQuestion(view(), 0, (5 * 60 + 30) * 60_000)).toContain('answer by 12:30:00')
   })

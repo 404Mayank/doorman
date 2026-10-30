@@ -29,7 +29,8 @@ export type Prompt = {
   isRetry: boolean
 }
 
-type Queued = Prompt & { fifo: string; drop: number[] }
+// `isAsked`: it has been the head; its deadline then moved once (promote).
+type Queued = Prompt & { fifo: string; drop: number[]; timeoutMs: number; isAsked: boolean }
 
 type Verdict = { kind: 'approved'; password?: string } | { kind: 'denied'; note: string }
 
@@ -73,6 +74,15 @@ const exec = (fifo: string, drop: number[]): Reply => ({ fifo, text: ['exec', ..
 const deniedNote = (note: string) => (note === '' ? 'doorman: denied by user' : `doorman: denied by user: ${note}`)
 
 export const head = (broker: Broker): Prompt | undefined => broker.queue[0]
+
+// A request asked only after others gets a full timeout from then, but never more than
+// twice the timeout from its arrival (the requester's watchdog, DOORMAN_WAIT, allows that).
+const promote = (broker: Broker, now: number) => {
+  const first = broker.queue[0]
+  if (first === undefined || first.isAsked) return
+  first.isAsked = true
+  first.expiresAt = Math.min(first.arrivedAt + 2 * first.timeoutMs, Math.max(first.expiresAt, now + first.timeoutMs))
+}
 
 export const isHeld = (broker: Broker, now: number) => broker.remembered !== undefined && broker.remembered.until > now
 
@@ -126,7 +136,7 @@ export const onApprove = (
     return [approveShim(broker, { pid, fifo, argv: args, drop: plan.drop, run }, verdict.password)]
   }
 
-  broker.queue.push({ id: broker.nextId++, kind: 'approve', pid, fifo, argv: args, drop: plan.drop, run, lock, arrivedAt: now, expiresAt: now + timeoutMs, isRetry: false })
+  broker.queue.push({ id: broker.nextId++, kind: 'approve', pid, fifo, argv: args, drop: plan.drop, run, lock, arrivedAt: now, expiresAt: now + timeoutMs, timeoutMs, isAsked: broker.queue.length === 0, isRetry: false })
   return []
 }
 
@@ -140,6 +150,15 @@ export const onAnswer = (
   const item = broker.queue[index]
   if (item === undefined) return []
   broker.queue.splice(index, 1)
+  // Whatever happens below, the next request is asked from now.
+  try {
+    return answerItem(broker, item, answer, now)
+  } finally {
+    promote(broker, now)
+  }
+}
+
+const answerItem = (broker: Broker, item: Queued, answer: { approve: true; password?: string } | { deny: string }, now: number): Reply[] => {
 
   if (item.kind === 'password') {
     if ('deny' in answer) return [deny(item.fifo, deniedNote(answer.deny))]
@@ -200,7 +219,7 @@ export const onPassword = (
   const runPassword = verdict?.kind === 'approved' ? verdict.password : undefined
   const password = isRetry ? undefined : (broker.passwords.get(sudoPid) ?? runPassword ?? (isHeld(broker, now) ? broker.remembered?.password : undefined))
   if (password !== undefined) return [sendPassword(broker, { pid, fifo, sudoPid }, password)]
-  broker.queue.push({ id: broker.nextId++, kind: 'password', pid, fifo, argv: plan.kept, drop: [], run: plan.run, sudoPid, lock, arrivedAt: now, expiresAt: now + timeoutMs, isRetry })
+  broker.queue.push({ id: broker.nextId++, kind: 'password', pid, fifo, argv: plan.kept, drop: [], run: plan.run, sudoPid, lock, arrivedAt: now, expiresAt: now + timeoutMs, timeoutMs, isAsked: broker.queue.length === 0, isRetry })
   return []
 }
 
@@ -212,6 +231,7 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
     replies.push(deny(item.fifo, item.kind === 'password' ? 'doorman: password prompt timed out' : TIMED_OUT))
   }
   broker.queue = broker.queue.filter(one => one.expiresAt > now)
+  promote(broker, now)
   return replies
 }
 
@@ -222,7 +242,7 @@ export const onGone = (broker: Broker, pid: number) => {
   broker.sent.delete(pid)
 }
 
-export const onRunEnd = (broker: Broker, runId: string): Reply[] => {
+export const onRunEnd = (broker: Broker, runId: string, now: number): Reply[] => {
   const replies = broker.queue.filter(one => one.run?.id === runId).map(one => deny(one.fifo, RUN_ENDED))
   broker.queue = broker.queue.filter(one => one.run?.id !== runId)
   broker.verdicts.delete(runId)
@@ -232,5 +252,6 @@ export const onRunEnd = (broker: Broker, runId: string): Reply[] => {
     broker.passwords.delete(pid)
     broker.sent.delete(pid)
   }
+  promote(broker, now)
   return replies
 }
