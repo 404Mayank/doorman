@@ -46,9 +46,10 @@ export const approveQuestion = (prompt: PromptView, now: number) =>
     prompt.lockedUntil === undefined
       ? undefined
       : `Your account is locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command that needs no password can run.`,
-    prompt.isPasswordHeld ? 'Your password is remembered, so approving needs nothing more.' : 'If sudo asks for your password, a doorman pane takes it.',
+    prompt.isPasswordHeld ? 'Your password is remembered, so approving needs nothing more.' : 'If sudo asks for your password, type it in the doorman pane at the computer.',
     'A reason typed under Other goes to Claude as the deny note: never type your password there.',
-    `Approve this sudo? (${secondsLeft(prompt, now)}s left)`,
+    // The number tells this dialog from one left up by an earlier request; the mod can't close those.
+    `Approve this sudo? (request #${prompt.id}, ${secondsLeft(prompt, now)}s left)`,
   ]
     .filter(line => line !== undefined)
     .join('\n')

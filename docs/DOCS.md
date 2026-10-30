@@ -53,7 +53,7 @@ Build order:
 2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
 3. Built, live check pending: M2, password entry and holding (D26), remembering (D15), the retry limit and the helper's kill (D29), the lockout check, `userConfig`, and arming D21 (D28). Its live check runs in a `--plugin-dir` session, where you type the password:
    After the approval redesign (D26, 2026-10-30), rerun these in the new flow, where approval is Claude Code's question dialog and the password pane opens only when sudo asks:
-   1. `sudo true`: the dialog asks, with Deny first, and the cursor lands in the password field of the pane that follows. Type the password: it runs, the field shows only braille cells, and Left plus Backspace mid-word deletes one letter (note where the cursor lands);
+   1. `sudo true`: the dialog asks, with Deny first. Check whether the cursor lands in the password field of the pane that follows, and whether that pane is docked or inline (spec § Prompts, Focus). Type the password: it runs, the field shows only braille cells, and Left plus Backspace mid-word deletes one letter (note where the cursor lands);
    2. `sudo -k; sudo true` inside the remember window: the dialog says the password is remembered, and Approve alone runs it. "Approve, type password again" brings the pane back;
    3. one deliberately wrong password: the retry prompt appears;
    4. a NOPASSWD command (`sudo systemctl start tailscaled`): Approve in the dialog runs it, with no pane;
@@ -61,7 +61,8 @@ Build order:
    6. Deny on the password pane: no faillock row (D29);
    7. the dialog on Remote Control: approve from the phone. A sudo that then needs a password waits for the computer;
    8. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
-   9. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
+   9. a timeout, then Claude retrying the same command: do the dialogs stack, and does the request number tell them apart?
+   10. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
 
    Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:
    - no permission prompt at session start;

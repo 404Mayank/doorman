@@ -19,6 +19,7 @@ Residual risks:
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
 - A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). D28 arms D21 only after a verified shim request from a matched run, which shows that a bare `sudo` reaches the shim.
 - D21's root-shell exclusion is best effort: an editor or pager that sudo runs can still spawn a shell, and the doorman prompt is then the only review.
+- Approval runs through `$.ui.ask`, a `tool.call` of `AskUserQuestion` that passes every other installed plugin's hooks. A plugin that answers questions by itself would answer doorman's too. Deny comes first, which helps only against one that picks the first option, or the engine's idle auto-resolve.
 - `su`, `doas` and polkit tools can't use the pane. On the dev machine, `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open hyprpolkitagent's dialog outside the CLI.
 
 ## Pieces
@@ -179,6 +180,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
   - a lock line when pam_faillock has locked the account;
   - whether a password is remembered;
   - the seconds left as of when it was asked, since the dialog isn't redrawn.
+- **The question** ends "Approve this sudo? (request #N, …s left)". The number tells it from a dialog an earlier request left up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
 - **The mod can't close the dialog.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended.
@@ -202,7 +204,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
   - Enter in the field approves. An empty Enter or Approve uses the remembered password if there is one, and otherwise does nothing, since it could only cancel sudo. A retry prompt always shows the field.
   - The field is drawn only while the pane has the keyboard (`isFocused`). Until then the pane says to press ctrl+x then Tab before typing, so a password never goes into Claude's composer.
 - **Opening:** as a dialog (`PANE_OPTIONS`): it asks for focus, holds toasts while it shows, and asks for 10 rows when seated inline above the prompt. The surface docks it beside the transcript in fullscreen from 110 columns. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo needs your password" with a "Type password" button, and that press seats it at any width.
-- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28), not mid-turn (seen 2026-10-30). The password field has `autoFocus`, and each new prompt also calls `$.ui.focus` on it, because a pane already holding the keyboard keeps its ring where it was. Focus should start in the password field, never on a button (user, 2026-10-30).
+- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28). One pane opened unfocused mid-turn with an empty composer (2026-10-30), while an earlier one mid-turn got the cursor. That one was inline, after `holdToasts` and `rows` were added, and the earlier one was docked. The cause is **unexplained**: if the pane keeps opening unfocused, first try `PANE_OPTIONS` without `holdToasts` and `rows`. The password field has `autoFocus`, and each new prompt also calls `$.ui.focus` on it, because a pane already holding the keyboard keeps its ring where it was. Focus should start in the password field, never on a button (user, 2026-10-30).
 - **Remote Control:** a pane doesn't show there (seen 2026-10-30), so a password can only be typed at the computer. A request that waits for one there times out without a faillock strike (D29). In the mobile element table (`e.surface === 'mobile'`) the pane offers Approve only while a password is held, and otherwise says "Password needed at the computer".
 - **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, whether the pane is placed, and the redraw counter. Never the password.
 
