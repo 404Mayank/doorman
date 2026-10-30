@@ -73,7 +73,7 @@ Build order:
    - an unanswered approval timed out to Claude as "approval timed out", but its dialog stayed up, and a late answer only logged that the request had ended. The "has ended" line was added after this;
    - an unanswered password pane closed on timeout, and sudo was killed (exit 137).
 
-   Not yet run: the thief. It needs another process, because Claude's turn is blocked on the Bash call while the pane waits, so a `cat` asked of that Claude only queues.
+   - the thief, a `cat` in another terminal, was caught. The warning named its pid, the password wasn't sent, and the `cat` got only deny text. No faillock row. But the `cat` also took the deny, so the Bash call hung until the helper's watchdog. The mod now kills the real sudo and the helper in that case. A thief can't run from the Claude whose Bash call waits: its turn is blocked, so a request to run `cat` only queues.
 
 
    Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:

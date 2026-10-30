@@ -27,6 +27,8 @@ type World = {
   faillock?: string
   ptraceScope?: string
   holders?: string
+  /** Pids doorman sent `kill -KILL`. */
+  killed?: number[]
 }
 
 const FAILLOCK_HEADER = 'zyrus:\nWhen                Type  Source                                           Valid\n'
@@ -55,6 +57,10 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     if (e.argv[0] === 'date') return ran('+0530\n')
     if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'rm') return ran('')
+    if (e.argv[0] === 'kill') {
+      ;(world.killed ??= []).push(Number(e.argv[2]))
+      return ran('')
+    }
     // By default only the helper, whose pid names its FIFO.
     if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? `${/r\.(\d+)\./.exec(e.argv[1] ?? '')?.[1]}\n`)
     const fifo = e.argv[1] ?? ''
@@ -356,6 +362,8 @@ describe('the password channel (D30)', () => {
     const [answer] = replyTo(world, 50)
     expect(answer).toContain('another process held the password channel open (pid 77 (cat ')
     expect(answer).not.toContain('pw\n')
+    // The reader may take the deny too, so the real sudo and its helper are stopped.
+    expect(world.killed).toEqual([10, 50])
   })
 
   test('the helper and its watchdog holding the FIFO is fine', async ($, on) => {
@@ -363,6 +371,7 @@ describe('the password channel (D30)', () => {
     await asked($, on, world)
     await typePassword($, 'pw')
     expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
+    expect(world.killed).toBeUndefined()
   })
 
   test('a holder scan that misses the helper counts as failed', async ($, on) => {

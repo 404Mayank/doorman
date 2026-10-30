@@ -69,6 +69,16 @@ const otherHolder = async (fifo: string, helper: number): Promise<string | undef
   return undefined
 }
 
+// That other reader can take the deny too (seen live), leaving the helper waiting on its
+// watchdog with the Bash call held open. So stop the asker now: the real sudo, killed while
+// it waits on askpass (no faillock strike), then the helper, once /proc still shows each.
+const stopAsker = async (helper: number) => {
+  if (io === undefined || context === undefined) return
+  const sudoPid = await parentOf(helper, io.read)
+  if (sudoPid !== undefined && (await isRealSudo(sudoPid, io.read))) await io.run(['kill', '-KILL', String(sudoPid)]).catch(() => undefined)
+  if ((await cmdlineOf(helper))?.includes(`${context.root}/bin/doorman-askpass`)) await io.run(['kill', '-KILL', String(helper)]).catch(() => undefined)
+}
+
 const send = async (replies: readonly Reply[]) => {
   if (io === undefined || context === undefined) return
   const { run, warn } = io
@@ -87,6 +97,7 @@ const send = async (replies: readonly Reply[]) => {
     }
     warn(`another process could read the password, so it wasn't sent: ${other}.`)
     await reply(one.fifo, `deny\ndoorman: another process held the password channel open (${other}), so the password was not sent.`, one.pid)
+    await stopAsker(one.pid)
   }
 }
 
