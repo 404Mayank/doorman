@@ -15,6 +15,7 @@ const typedState = atom({ plugin: 'doorman', key: 'typed' } as const, 0)
 export type Actions = {
   approve: (promptId: number, password?: string) => Promise<void>
   deny: (promptId: number, note: string) => Promise<void>
+  forget: () => Promise<void>
 }
 
 export const PANE_OPTIONS = { id: PANE, title: 'doorman: sudo', focus: true } as const
@@ -153,6 +154,8 @@ export const registerUi = (on: On, actions: Actions) => {
           {canApprove && <Button key="approve" variant="primary" label="Approve" onPress={() => void approve(prompt)} />}
           {canApprove && <Text> </Text>}
           <Button key="deny" label="Deny" onPress={() => void deny(prompt.id, notes.get(prompt.id) ?? '')} />
+          {prompt.isPasswordHeld && <Text> </Text>}
+          {prompt.isPasswordHeld && <Button key="forget" label="Forget password" onPress={() => void actions.forget()} />}
         </Box>
         {!e.props.isFocused && !takesPassword && <Text bold>Press ctrl+x then Tab (or click here) to use this prompt; until then your keys go to Claude.</Text>}
       </Box>

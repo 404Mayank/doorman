@@ -1,7 +1,7 @@
 import { atom, update } from 'claude-code'
 import type { ProcessRunInit, Register } from 'claude-code'
 
-import { createBroker, head, isHeld, onAnswer, onApprove, onGone, onPassword, onRunEnd, onTick } from './broker'
+import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onTick } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
@@ -299,5 +299,9 @@ export const register: Register = (on, options) => {
   registerUi(on, {
     approve: (promptId, password) => answer(promptId, { approve: true, password }),
     deny: (promptId, note) => answer(promptId, { deny: note }),
+    forget: async () => {
+      onForget(broker)
+      await syncUi()
+    },
   })
 }

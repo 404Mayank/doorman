@@ -178,7 +178,7 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 - **Takes:**
   - a masked password field (below), unless a password is held or the account is locked;
   - a deny-reason `Input`, where Enter denies;
-  - Approve and Deny buttons.
+  - Approve and Deny buttons, plus Forget password while one is remembered (`onForget` in `hooks/broker.ts`), which drops it at once and brings the field back.
 - **Password field:**
   - `InputProps` has no mask, so each position is drawn as its own braille cell (`maskOf`, U+2801 onward). `unmask` maps the cells an edit leaves back to the characters they stand for, so Backspace, Delete and typing work anywhere in the field, as in a plain one. Cells out of order clear the field.
   - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.

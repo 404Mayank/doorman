@@ -76,6 +76,11 @@ export const head = (broker: Broker): Prompt | undefined => broker.queue[0]
 
 export const isHeld = (broker: Broker, now: number) => broker.remembered !== undefined && broker.remembered.until > now
 
+/** The person's Forget press: the remembered password goes now, not when its window ends. */
+export const onForget = (broker: Broker) => {
+  broker.remembered = undefined
+}
+
 const remember = (broker: Broker, password: string, now: number) => {
   if (broker.rememberMs > 0) broker.remembered = { password, until: now + broker.rememberMs }
 }
