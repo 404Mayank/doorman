@@ -51,7 +51,7 @@ M2 live checks passed (2026-10-30, Claude Code 2.1.312, a `--plugin-dir` session
 
 - **Review fixes (user, 2026-10-30):** the run-held password, the late-answer notice and one-line commands in the question work live.
 
-Not yet seen live: the "has ended" line on a leftover dialog.
+- **Leftover dialog:** after a timeout, an approval dialog left up showed "This request has ended, so any answer does nothing: press Esc to close it." above the question.
 
 M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use", when Approve still answered with a note and ran no sudo):
 - `sudo -V` passes;
