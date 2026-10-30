@@ -8,7 +8,7 @@ import type { Found } from './classify'
 import { lockState, parseFaillock, parseFaillockConf } from './faillock'
 import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
-import { forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
+import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { matchRun } from './runs'
 import type { PromptView } from '../types'
@@ -30,6 +30,7 @@ type Io = {
   setView: (view: PromptView | null, now: number) => Promise<void>
   open: () => Promise<boolean>
   close: () => Promise<void>
+  ask: (question: string, options: { options: string[]; header: string }) => Promise<string>
   log: (text: string) => void
   warn: (text: string) => void
 }
@@ -44,7 +45,9 @@ let context: { root: string; dir: string; claudePid: number } | undefined
 let account: { user: string; conf: FaillockConf } | undefined
 // A verified shim request from a matched run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
+// The password prompt the pane shows, and the approve prompt last put to the dialog.
 let shownPromptId: number | undefined
+let askedPromptId: number | undefined
 
 // Before a password goes out: removes the FIFO's path, so nothing new can open it by
 // name, then names any process but the helper and its watchdog that already holds it.
@@ -80,7 +83,7 @@ const send = async (replies: readonly Reply[]) => {
       await reply(one.fifo, one.text, one.pid)
       continue
     }
-    warn(`doorman: another process could read the password, so it wasn't sent: ${other}.`)
+    warn(`another process could read the password, so it wasn't sent: ${other}.`)
     await reply(one.fifo, `deny\ndoorman: another process held the password channel open (${other}), so the password was not sent.`, one.pid)
   }
 }
@@ -118,14 +121,33 @@ const syncUi = async () => {
           triesLeft: lock?.kind === 'open' && lock.left !== undefined && lock.left < (account?.conf.deny ?? 0) ? lock.left : undefined,
         }
   await io.setView(view, now)
-  if (prompt?.id !== shownPromptId) forgetTyped(prompt?.id)
-  if (prompt === undefined) {
+  const passwordId = prompt?.kind === 'password' ? prompt.id : undefined
+  if (passwordId !== shownPromptId) forgetTyped(passwordId)
+  if (passwordId === undefined) {
     if (shownPromptId !== undefined) await io.close()
     shownPromptId = undefined
-  } else if (prompt.id !== shownPromptId) {
-    shownPromptId = prompt.id
+  } else if (passwordId !== shownPromptId) {
+    shownPromptId = passwordId
     await io.open()
   }
+  if (view?.kind === 'approve' && view.id !== askedPromptId) {
+    askedPromptId = view.id
+    void askApproval(view, now)
+  }
+}
+
+// Approval is Claude Code's own question dialog: it takes the keyboard by itself and
+// reaches Remote Control (docs/gotchas.md § Mod API). The mod can't close it, so an
+// answer after the request ended does nothing. Other's text is the deny note; a dismissal denies.
+const askApproval = async (view: PromptView, now: number) => {
+  if (io === undefined) return
+  const answer = await io.ask(approveQuestion(view, now), askOptions(view)).catch(() => DENY)
+  if (answer === RETYPE) onForget(broker)
+  const isApproved = answer === APPROVE || answer === RETYPE
+  const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : { deny: answer === DENY ? '' : answer }, await io.now())
+  if (replies.length === 0) io.warn(`that sudo request had already ended, so the answer "${answer}" did nothing.`)
+  await send(replies)
+  await syncUi()
 }
 
 const cmdlineOf = async (pid: number) => {
@@ -190,7 +212,7 @@ export const register: Register = (on, options) => {
     const runtime = await $.env.get('XDG_RUNTIME_DIR')
     const claudePid = Number((await $.process.run(['sh', '-c', 'echo $PPID'])).stdout.trim())
     if (runtime === undefined || !Number.isInteger(claudePid)) {
-      $.ui.log("doorman: XDG_RUNTIME_DIR isn't set, so doorman can't start; sudo works as it would without it.")
+      $.ui.log("XDG_RUNTIME_DIR isn't set, so doorman can't start; sudo works as it would without it.")
       return started
     }
     const dir = `${runtime}/doorman/${claudePid}`
@@ -226,6 +248,7 @@ export const register: Register = (on, options) => {
         void $.ui.focus({ requestId: PANE, key: 'password' }).catch(() => undefined)
         return opened.isPlaced
       },
+      ask: (question, options) => $.ui.ask(question, options),
       close: async () => {
         await $.ui.close({ id: PANE })
         await update($, placedState, () => false)
@@ -252,10 +275,10 @@ export const register: Register = (on, options) => {
         for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
           const line = buffer.slice(0, end)
           buffer = buffer.slice(end + 1)
-          void handleRequest(line).catch(error => io?.log(`doorman: a request failed: ${String(error)}`))
+          void handleRequest(line).catch(error => io?.log(`a request failed: ${String(error)}`))
         }
       }
-      $.ui.log('doorman: the request listener stopped; sudo is refused until the session restarts.')
+      $.ui.log('the request listener stopped; sudo is refused until the session restarts.')
     })()
 
     $.clock.every(1000, () => {

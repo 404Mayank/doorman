@@ -1,5 +1,7 @@
-// The doorman prompt: a pane with the request, and a band above the prompt while the
-// pane can't be seated. See docs/spec.md § Prompt pane. Draws from $.state, never the password.
+// The doorman prompts. Approval is a question in Claude Code's own dialog (`approveQuestion`,
+// asked by hooks/register.ts). A password sudo asks for is typed in a pane, with a band above
+// the prompt while the pane can't be seated. See docs/spec.md § Prompt pane. Draws from
+// $.state, never the password.
 
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
@@ -27,6 +29,29 @@ export const shellText = (words: readonly string[]) => words.map(quote).join(' '
 
 const secondsLeft = (prompt: PromptView, now: number) => Math.max(0, Math.ceil((prompt.expiresAt - now) / 1000))
 const minutesLeft = (until: number, now: number) => Math.max(1, Math.ceil((until - now) / 60_000))
+
+// Deny first: the safe pick if the dialog is ever answered without a person.
+export const DENY = 'Deny'
+export const APPROVE = 'Approve'
+/** While a password is remembered: forget it, then approve, so sudo's prompt takes a fresh one. */
+export const RETYPE = 'Approve, type password again'
+export const askOptions = (prompt: PromptView) => ({ options: prompt.isPasswordHeld ? [DENY, APPROVE, RETYPE] : [DENY, APPROVE], header: 'doorman sudo' })
+
+/** The approval question for Claude Code's dialog: drawn once, so it states the time left as of now. */
+export const approveQuestion = (prompt: PromptView, now: number) =>
+  [
+    `$ ${shellText(['sudo', ...prompt.argv])}`,
+    prompt.command === undefined ? "Couldn't match this to a Bash command Claude ran: approve only if you expected it." : `Claude ran: ${prompt.command}`,
+    prompt.sudos.length > 1 ? `Approving covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
+    prompt.lockedUntil === undefined
+      ? undefined
+      : `Your account is locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command that needs no password can run.`,
+    prompt.isPasswordHeld ? 'Your password is remembered, so approving needs nothing more.' : 'If sudo asks for your password, a doorman pane takes it.',
+    'A reason typed under Other goes to Claude as the deny note: never type your password there.',
+    `Approve this sudo? (${secondsLeft(prompt, now)}s left)`,
+  ]
+    .filter(line => line !== undefined)
+    .join('\n')
 
 // InputProps has no mask, so the field is drawn masked and the real text rebuilt from
 // each change. Each position gets its own braille cell (U+2801 onward), so the cells an
@@ -66,8 +91,8 @@ export const registerUi = (on: On, actions: Actions) => {
 
   const approve = (prompt: PromptView) => {
     const password = typed.get(prompt.id) || undefined
-    // A password prompt needs one, typed or remembered: an empty Enter would only cancel sudo.
-    if (prompt.kind === 'password' && password === undefined && (!prompt.isPasswordHeld || prompt.isRetry)) return Promise.resolve()
+    // A password is needed, typed or remembered: an empty Enter would only cancel sudo.
+    if (password === undefined && (!prompt.isPasswordHeld || prompt.isRetry)) return Promise.resolve()
     forgetTyped()
     return actions.approve(prompt.id, password)
   }
@@ -82,14 +107,13 @@ export const registerUi = (on: On, actions: Actions) => {
     // The mobile app draws no field, though resolve may still hand out Input there (gotchas § Mod API).
     const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
     const prompt = await read($, promptState)
-    if (prompt === null) return <Text dimColor>No sudo request is waiting.</Text>
+    if (prompt === null || prompt.kind !== 'password') return <Text dimColor>sudo isn't asking for a password.</Text>
     const now = await read($, nowState)
     // Read so a keystroke redraws the bullets.
     await read($, typedState)
 
-    const isPasswordPrompt = prompt.kind === 'password'
     // A retry needs a new password, even while an older one is remembered.
-    const takesPassword = Input !== undefined && (!prompt.isPasswordHeld || prompt.isRetry) && prompt.lockedUntil === undefined
+    const takesPassword = Input !== undefined && (!prompt.isPasswordHeld || prompt.isRetry)
     const canApprove = Input !== undefined || prompt.isPasswordHeld
     const onPassword = (value: string) => {
       const next = unmask(typed.get(prompt.id) ?? '', value)
@@ -102,7 +126,7 @@ export const registerUi = (on: On, actions: Actions) => {
     return (
       <Box flexDirection="column">
         <Text bold>
-          {isPasswordPrompt ? 'sudo asked for your password' : 'sudo is waiting for you'} · {secondsLeft(prompt, now)}s
+          sudo asked for your password · {secondsLeft(prompt, now)}s
           {prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''}
         </Text>
         {prompt.isRetry && <Text bold>Wrong password: one more try, then doorman stops sudo.</Text>}
@@ -113,16 +137,7 @@ export const registerUi = (on: On, actions: Actions) => {
           <Text dimColor>Claude ran: {prompt.command}</Text>
         )}
         {prompt.sudos.length > 1 && <Text dimColor>Approving covers: {prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}</Text>}
-        {isPasswordPrompt && prompt.sudoPid !== undefined && (
-          <Text dimColor>Asked by: the real sudo, as root (pid {prompt.sudoPid})</Text>
-        )}
-        {prompt.lockedUntil !== undefined && (
-          <Text bold>
-            Your account is locked by pam_faillock{' '}
-            {prompt.lockedUntil === 'reset' ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}. Only a command
-            that needs no password can run.
-          </Text>
-        )}
+        {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, as root (pid {prompt.sudoPid})</Text>}
         {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.</Text>}
         {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}
         {takesPassword && !e.props.isFocused && (
@@ -142,7 +157,6 @@ export const registerUi = (on: On, actions: Actions) => {
           />
         )}
         {takesPassword && e.props.isFocused && cleared.has(prompt.id) && <Text dimColor>doorman lost track of that edit, so the field was cleared: type the password again.</Text>}
-        {takesPassword && e.props.isFocused && !isPasswordPrompt && <Text dimColor>Leave it empty if this command needs no password.</Text>}
         {Input !== undefined && (
           <Input
             key="reason"
@@ -166,17 +180,17 @@ export const registerUi = (on: On, actions: Actions) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const prompt = await read($, promptState)
-    if (prompt === null || (await read($, placedState))) return next(e)
+    if (prompt === null || prompt.kind !== 'password' || (await read($, placedState))) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     const now = await read($, nowState)
 
     return (
       <Box>
-        <Text>doorman: sudo is waiting for you ({secondsLeft(prompt, now)}s) </Text>
+        <Text>doorman: sudo needs your password ({secondsLeft(prompt, now)}s) </Text>
         <Button
           key="open-doorman"
           variant="primary"
-          label="Open prompt"
+          label="Type password"
           onPress={async () => {
             // The person's own press: the pane is seated at any width.
             const opened = await $.ui.open(PANE_OPTIONS)

@@ -1,21 +1,8 @@
 # Handoff: doorman M2 (password entry)
 
-> **Update 2026-10-30, next step: the approval redesign (user agreed, after a spike).**
-> - **The approve step moves to `$.ui.ask`**, Claude Code's own question dialog. It takes the keyboard by itself and works on Remote Control (gotchas § Mod API).
->   - Options: Deny first, as a safe default if the dialog ever auto-resolves (`afkTimeoutMs` exists; unverified), then Approve. Text typed under "Other" becomes the deny reason, and a dismissal is a deny.
->   - The question text carries the argv, "Claude ran", "Approving covers", the lock state and "password remembered", and ends with a question mark. Build it with a pure `approveQuestion(view)` in `hooks/pane.tsx`.
->   - A late answer to a request that has already ended does nothing; log that.
-> - **The pane opens only for kind `password` prompts**, when sudo actually asks. `syncUi` in `hooks/register.ts` asks approve prompts and opens the pane only for password prompts.
->   - Strip the approve-only lines from the pane: "Leave it empty…", and the approve lock block.
->   - The band shows only for password prompts.
->   - This reverses D26 (password collected in the approval prompt). The helper's kill (D29) makes cancelling a password prompt free.
-> - **Drop the `doorman: ` prefix** from `$.ui.log` texts (`io.log`, `io.warn`, and the `session.start` logs). Deny notes keep it.
-> - **Tests:** `tests/register.test.tsx` drives approvals through the pane today. Add a `tool.call` `AskUserQuestion` stub that answers from a queue, then approve through it and type passwords in the password pane.
-> - **Docs:** amend D26 and spec § Approval, § Password and § Prompt pane. Rerun the live check, including on Remote Control.
-> - **Live check still to do:**
->   - the cursor after a mid-word Backspace;
->   - the thief test (DOCS.md build order, step 3, item 8);
->   - whether focus lands in the password field.
+> **Update 2026-10-30: the approval redesign is built** (D26 amended). Approval is `$.ui.ask` (`askApproval` in `hooks/register.ts`, `approveQuestion` and `askOptions` in `hooks/pane.tsx`), and the pane draws password prompts only.
+> - **Next:** rerun the live check in the new flow (`docs/DOCS.md`, build order step 3), Remote Control included. This file's State and Plan below predate M2's build; DOCS.md is current.
+> - **Delete this file** once that live check passes.
 
 
 > Temporary handoff for the next agent: what's in progress and how to continue. Not project documentation; delete when the work lands.

@@ -52,16 +52,18 @@ Build order:
 1. Done: scaffold; classifier; gate and call recorder.
 2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
 3. Built, live check pending: M2, password entry and holding (D26), remembering (D15), the retry limit and the helper's kill (D29), the lockout check, `userConfig`, and arming D21 (D28). Its live check runs in a `--plugin-dir` session, where you type the password:
-   1. `sudo true` with the password typed: it runs, and the field shows only braille cells, with no flash of plain text. Also try Left plus Backspace mid-word, and note where the cursor lands after each redraw;
-   2. `sudo -k; sudo true` inside the remember window: one press;
+   After the approval redesign (D26, 2026-10-30), rerun these in the new flow, where approval is Claude Code's question dialog and the password pane opens only when sudo asks:
+   1. `sudo true`: the dialog asks, with Deny first, and the cursor lands in the password field of the pane that follows. Type the password: it runs, the field shows only braille cells, and Left plus Backspace mid-word deletes one letter (note where the cursor lands);
+   2. `sudo -k; sudo true` inside the remember window: the dialog says the password is remembered, and Approve alone runs it. "Approve, type password again" brings the pane back;
    3. one deliberately wrong password: the retry prompt appears;
-   4. a NOPASSWD command (`sudo systemctl start tailscaled`) with the field empty: it runs with no password prompt;
-   5. text in the composer: the pane opens unfocused, with the field hidden and the ctrl+x Tab line shown;
-   6. a command that needs a password, approved with the field empty, then Deny on the password prompt that follows: no faillock row (D26, D29);
-   7. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
-   8. a thief: approve `sudo true` with the field empty. When the password prompt opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
+   4. a NOPASSWD command (`sudo systemctl start tailscaled`): Approve in the dialog runs it, with no pane;
+   5. text typed under Other: it reaches Claude as the deny note;
+   6. Deny on the password pane: no faillock row (D29);
+   7. the dialog on Remote Control: approve from the phone. A sudo that then needs a password waits for the computer;
+   8. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
+   9. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
 
-   Done live so far (2026-10-30, Claude Code 2.1.312):
+   Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:
    - no permission prompt at session start;
    - the pane opens focused, and hides the field behind the ctrl+x Tab line when it loses focus;
    - a typed password ran sudo, and the NOPASSWD `systemctl start tailscaled` ran;
@@ -73,8 +75,6 @@ Build order:
    - a wrong password brought the retry prompt with "2 wrong password(s) left", and the right one then ran sudo.
 
    The failed try was in the sudo log, but the success after it cleared faillock's rows (`pam_faillock.so authsucc`). The wrong password was the canary `doorman-canary-7Q`, and afterwards no file under `~/.claude/`, `/tmp/claude-1000/` or `$XDG_RUNTIME_DIR/doorman/` held it, except this work's own transcripts, which quote it.
-
-   Still to run: the cursor after a mid-word Backspace, and step 8 (the thief).
 
    Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).
@@ -93,7 +93,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | Change what the shim does with sudo's options | spec.md § Shim | `hooks/shim-plan.ts`, `hooks/sudo-options.ts`, `tests/shim.test.ts` |
 | Change the request protocol or the scripts | spec.md § Request protocol | `bin/`, `tests/shell/run.sh` |
 | Change the lockout check | spec.md § Password, gotchas.md § pam_faillock | `hooks/faillock.ts`, `tests/faillock.test.ts` |
-| Change the prompt pane or band | spec.md § Prompt pane | `hooks/pane.tsx`, `types/index.d.ts` |
+| Change the approval dialog, the password pane or the band | spec.md § Prompts | `hooks/pane.tsx` (`approveQuestion`, `askOptions`), `askApproval` in `hooks/register.ts`, `types/index.d.ts` |
 | Add or wire a hook | spec.md § Pieces | `hooks/register.ts` |
 | Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `tsc` through a scratch tsconfig until the mod has loaded once |
 
@@ -110,7 +110,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | `evalText`, `matchRun` | `hooks/runs.ts` | Bash call matching from the top shell's cmdline |
 | broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`) | `hooks/broker.ts` | The approval state machine |
 | `parseFaillockConf`, `parseFaillock`, `lockState` | `hooks/faillock.ts` | pam_faillock's lock state from its config and `faillock --user` output |
-| `registerUi` | `hooks/pane.tsx` | The prompt pane and the band |
+| `registerUi`, `approveQuestion` | `hooks/pane.tsx` | The password pane and the band; the approval question's text |
 | shim, helper, listener, reply, holder scan | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-holders`, `bin/doorman-lib.sh` | POSIX sh relays |
 
 ## The docs

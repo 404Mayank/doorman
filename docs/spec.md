@@ -31,7 +31,7 @@ Residual risks:
 | askpass helper | `bin/doorman-askpass` | Gets the password from the mod for an approved, verified sudo |
 | Listener | `bin/doorman-listen` | Owns the request FIFO and prints each request for the mod |
 | Broker | `hooks/broker.ts` | Pure state: per-run decisions, plans, queue, timeouts |
-| Prompt pane and band | `hooks/pane.tsx` | Shows the request; Approve, or Deny with a note |
+| Prompts | `hooks/pane.tsx`, `askApproval` in `hooks/register.ts` | The approval question in Claude Code's dialog; the password pane and band |
 
 ## Session start
 
@@ -132,24 +132,24 @@ The shim only relays; `planShim` in `hooks/shim-plan.ts` decides.
 
 The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts and performs its replies.
 
-- **The first request of a run opens the prompt**, showing this sudo's argv, the Bash command it matched, and every sudo the classifier listed in it.
+- **The first request of a run is asked in the approval dialog** (§ Prompts), showing this sudo's argv, the Bash command it matched, and every sudo the classifier listed in it.
 - **Approving covers the run.** A later request in the same run is approved without a prompt only when its argv equals a sudo the classifier listed. The classifier lists sudos only for strict lines, whose words are all static. Anything else gets its own prompt (strict): a sudo the classifier didn't list (such as one inside a script), or one from a different run.
 - **A deny or timeout covers the run.** Every later request in that run, queued or new, is denied with the same note (D21).
 - **Unmatched requests** (the run can't be matched, or has ended) are shown as such and need their own approval.
 - **A subagent's run** is denied (D5).
 - **Timeouts:** the `timeoutSeconds` option (§ Options, D27). They're counted from a request's arrival, so queued requests expire before the requester's watchdog.
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.
-- **Approve:** the shim gets `exec` and runs the real sudo with `-A -k`. A password typed in the prompt is held for that sudo (§ Password).
+- **Approve:** the shim gets `exec` and runs the real sudo with `-A -k`. If sudo asks for a password, § Password says where it comes from.
 
 ## Password
 
 The broker sends a password only when the request passes § Verification. Where it comes from:
-- typed in the approval prompt: Approve with the field filled holds it for the run;
+- typed in the password pane when sudo asks;
 - held for the current run, once an earlier sudo in it got it;
 - held in memory for `rememberMinutes` (D15);
 - or, opted in, from cross-session storage (D16).
 
-Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then asks, a password-only prompt opens.
+Approval holds no password. If sudo then asks and none is held, the password pane opens (D26). A NOPASSWD command never asks.
 
 **Wrong password:** sudo calls the helper again from the same pid. doorman drops the held password, including the remembered one, and asks again, with "wrong password". It never answers automatically after that. A third call from that pid is stopped without asking (D29).
 
@@ -165,29 +165,45 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 
 **Other plugins:** the password crosses `$.process.run`'s stdin and the pane's `ui.input`, and both are events another installed plugin can hook (gotchas § Mod API).
 
-## Prompt pane (`hooks/pane.tsx`)
+## Prompts (`hooks/pane.tsx`)
 
+One request at a time: the head of the broker's queue. An approve request is asked in Claude Code's own question dialog, and a password request sudo makes gets the password pane (D26).
+
+### Approval dialog
+
+- **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`. It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
 - **Shows:**
-  - `$ sudo …`, the request's argv (for a password prompt, the approved argv);
-  - "Claude ran: …", the matched Bash command, or "Couldn't match this to a Bash command";
+  - `$ sudo …`;
+  - "Claude ran: …", or "Couldn't match this to a Bash command";
   - "Approving covers: …" when the command has more than one sudo;
-  - the seconds left, and how many requests wait behind this one;
-  - on a password prompt: "sudo asked for your password", "Wrong password" on a retry, and "Asked by: the real sudo, as root (pid N)" (D9);
-  - the faillock state: locked (no password field then), or the wrong passwords left once some are used;
-  - "Your password is remembered" while one is held (D15).
+  - a lock line when pam_faillock has locked the account;
+  - whether a password is remembered;
+  - the seconds left as of when it was asked, since the dialog isn't redrawn.
+- **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
+- **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
+- **The mod can't close the dialog.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended.
+
+### Password pane
+
+- **Opens only when sudo asks for a password** and none is held: a password request in the queue. A NOPASSWD command, or one inside the remember window, never shows it. It asks for focus right after the dialog was answered, when the prompt usually has the keys over an empty composer.
+- **Shows:**
+  - "sudo asked for your password", and "Wrong password" on a retry;
+  - `$ sudo …` (the approved argv) and "Claude ran: …";
+  - "Asked by: the real sudo, as root (pid N)" (D9);
+  - the wrong passwords left once some are used;
+  - the seconds left, and how many requests wait behind this one.
 - **Takes:**
-  - a masked password field (below), unless a password is held or the account is locked;
+  - a masked password field (below);
   - a deny-reason `Input`, where Enter denies;
-  - Approve and Deny buttons, plus Forget password while one is remembered (`onForget` in `hooks/broker.ts`), which drops it at once and brings the field back.
+  - Approve and Deny buttons, plus Forget password while one is remembered (a queued prompt from before it was).
 - **Password field:**
   - `InputProps` has no mask, so each position is drawn as its own braille cell (`maskOf`, U+2801 onward). `unmask` maps the cells an edit leaves back to the characters they stand for, so Backspace, Delete and typing work anywhere in the field, as in a plain one. Cells out of order clear the field.
   - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.
-  - Enter in the field approves. On an approve prompt, an empty field approves with no password (a NOPASSWD command). On a password prompt, an empty Enter or Approve uses the remembered password if there is one, and otherwise does nothing, since it could only cancel sudo. A retry prompt always shows the field.
+  - Enter in the field approves. An empty Enter or Approve uses the remembered password if there is one, and otherwise does nothing, since it could only cancel sudo. A retry prompt always shows the field.
   - The field is drawn only while the pane has the keyboard (`isFocused`). Until then the pane says to press ctrl+x then Tab before typing, so a password never goes into Claude's composer.
-- **Queue:** one request at a time.
-- **Opening:** the pane opens as a dialog (`PANE_OPTIONS`): it asks for focus, holds toasts while it shows, and asks for 10 rows when seated inline above the prompt. A pane rather than the band, because the pane is drawn on every surface, Remote Control's phone included, and the band only on terminal and desktop (user, 2026-10-30). The question dialog itself can't hold a masked field (gotchas § Mod API). The pane opens and asks for focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.
-- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28: refused once stray text sat in the composer, granted when it was empty). So while the pane lacks the keyboard it says how to take it, ctrl+x then Tab or a click. The password field has `autoFocus`, which acts when the pane takes the keyboard. Each new prompt also calls `$.ui.focus` on it, because a pane already holding the keyboard keeps its ring where it was. Tab then walks the reason field and the buttons. Focus should start in the password field, never on a button (user, 2026-10-30).
-- **Mobile** (`e.surface === 'mobile'`): no fields. Approve is shown only while a password is held. Otherwise the pane says "Password needed at the computer" and offers Deny. It doesn't deny by itself, because the same prompt may be open at the computer. Whether a mod pane reaches Remote Control is **(unverified)**.
+- **Opening:** as a dialog (`PANE_OPTIONS`): it asks for focus, holds toasts while it shows, and asks for 10 rows when seated inline above the prompt. The surface docks it beside the transcript in fullscreen from 110 columns. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo needs your password" with a "Type password" button, and that press seats it at any width.
+- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28), not mid-turn (seen 2026-10-30). The password field has `autoFocus`, and each new prompt also calls `$.ui.focus` on it, because a pane already holding the keyboard keeps its ring where it was. Focus should start in the password field, never on a button (user, 2026-10-30).
+- **Remote Control:** a pane doesn't show there (seen 2026-10-30), so a password can only be typed at the computer. A request that waits for one there times out without a faillock strike (D29). In the mobile element table (`e.surface === 'mobile'`) the pane offers Approve only while a password is held, and otherwise says "Password needed at the computer".
 - **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, whether the pane is placed, and the redraw counter. Never the password.
 
 ## Options (`userConfig`)
