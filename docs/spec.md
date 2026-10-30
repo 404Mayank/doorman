@@ -147,11 +147,13 @@ The broker sends a password only when the request passes § Verification. Where 
 - held in memory for `rememberMinutes` (D15);
 - or, opted in, from cross-session storage (D16).
 
-Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then asks, a password-only prompt opens and warns that cancelling counts as a failed sudo attempt.
+Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then asks, a password-only prompt opens.
 
-**Wrong password:** sudo calls the helper again from the same pid. doorman drops the held password and asks again, with "wrong password". It never answers automatically after that.
+**Wrong password:** sudo calls the helper again from the same pid. doorman drops the held password, including the remembered one, and asks again, with "wrong password". It never answers automatically after that. A third call from that pid is stopped without asking (D29).
 
-**Lockout check:** before asking for a password, doorman checks `faillock --user $USER`. If the account is locked, it says so instead of collecting a password that would be rejected.
+**Stopping a sudo that waits for a password** (D29): the reply carries `kill`, and the mod kills that sudo before it denies the helper. A helper's deny alone would cost a faillock strike. This covers the retry limit, a cancel, a timeout, a run that ends and a locked account. An unverified request is denied with no kill.
+
+**Lockout check:** before asking for a password, doorman checks `faillock --user $USER`. If the account is locked, it says so instead of collecting a password that would be rejected. `hooks/faillock.ts` reads `/etc/security/faillock.conf`, falling back to pam_faillock's defaults, but not the `pam_faillock.so` arguments in `/etc/pam.d` (gotchas § pam_faillock).
 
 **Other plugins:** the password crosses `$.process.run`'s stdin and the pane's `ui.input`, and both are events another installed plugin can hook (gotchas § Mod API).
 

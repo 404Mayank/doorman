@@ -33,9 +33,12 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 
 `/etc/pam.d/system-auth` uses `pam_faillock`, and `/etc/security/faillock.conf` is all defaults: lock after 3 failures within 15 min, for 10 min. These are pam_faillock's documented defaults, not read from a file. `faillock --user $USER` lists the failures without root.
 
-- A sudo whose askpass couldn't run ("no password was provided") was recorded as a failure (`SVC sudo`). So a doorman deny or timeout that ends in sudo's PAM step probably counts as a failed login too **(inferred from one record)**. Three of them would lock the user out of sudo everywhere for 10 min.
+- **A helper that exits 1 costs a strike.** Verified 2026-10-30: `SUDO_ASKPASS=<exit 1> sudo -A -k true` printed "no password was provided", and `faillock` gained a `V` row. Three of them would lock the user out of sudo everywhere for 10 min.
+- **Killing sudo while askpass waits costs none.** Verified 2026-10-30: `kill -KILL <sudo pid>` sent as the user succeeded, since sudo's real uid is the user's. sudo exited 137 and `faillock` gained no row. So doorman stops a sudo that is waiting for a password by killing it before denying the helper (D29).
+- **The table's rows.** With `TZ=UTC0`, `faillock --user` prints its times in UTC. A row looks like `2026-10-30 02:32:56 SVC   sudo   …   V`, and only `V` rows count. `hooks/faillock.ts` parses this.
 - While the account is locked, the correct password is rejected with "Sorry, try again", and those attempts aren't recorded.
 - After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
+- From pam_faillock's source, read but not run: it locks once the valid failures inside `fail_interval` reach `deny`. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file, and this machine's PAM lines pass none.
 
 Consequence: a deny or timeout must end before sudo reaches PAM, which is why the shim gets approval first (D17).
 

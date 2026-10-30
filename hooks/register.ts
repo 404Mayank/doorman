@@ -123,7 +123,8 @@ const handleRequest = async (line: string) => {
 }
 
 const answer = async (promptId: number, reply: { approve: true } | { deny: string }) => {
-  await send(onAnswer(broker, promptId, reply))
+  if (io === undefined) return
+  await send(onAnswer(broker, promptId, reply, await io.now()))
   await syncUi()
 }
 

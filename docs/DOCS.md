@@ -57,6 +57,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | Change how a sudo request is approved | spec.md § Approval, § Verification | `hooks/broker.ts`, `tests/broker.test.ts`; wiring in `hooks/register.ts`, `tests/register.test.tsx` |
 | Change what the shim does with sudo's options | spec.md § Shim | `hooks/shim-plan.ts`, `hooks/sudo-options.ts`, `tests/shim.test.ts` |
 | Change the request protocol or the scripts | spec.md § Request protocol | `bin/`, `tests/shell/run.sh` |
+| Change the lockout check | spec.md § Password, gotchas.md § pam_faillock | `hooks/faillock.ts`, `tests/faillock.test.ts` |
 | Change the prompt pane or band | spec.md § Prompt pane | `hooks/pane.tsx`, `types/index.d.ts` |
 | Add or wire a hook | spec.md § Pieces | `hooks/register.ts` |
 | Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `tsc` through a scratch tsconfig until the mod has loaded once |
@@ -73,6 +74,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | `topShell`, `isRealSudo` | `hooks/procs.ts` | `/proc` readers over an injected `read` |
 | `evalText`, `matchRun` | `hooks/runs.ts` | Bash call matching from the top shell's cmdline |
 | broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`) | `hooks/broker.ts` | The approval state machine |
+| `parseFaillockConf`, `parseFaillock`, `lockState` | `hooks/faillock.ts` | pam_faillock's lock state from its config and `faillock --user` output |
 | `registerUi` | `hooks/pane.tsx` | The prompt pane and the band |
 | shim, helper, listener, reply | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-lib.sh` | POSIX sh relays |
 
