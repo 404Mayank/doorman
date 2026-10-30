@@ -42,7 +42,6 @@ The design in [spec.md](./spec.md) is agreed (decisions in [decisions.md](./deci
 Checks still to run against the real thing:
 - Matching a top shell to its Bash call works live for single calls (2026-10-28). Not yet seen: matching while several different Bash calls run in parallel. Identical commands in parallel are unmatched by design (D18).
 - How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
-- Whether a sudo that skips the shim and is denied at the helper is recorded by `faillock`.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
 - Whether a doorman pane or `$.ui.ask` appears and can be answered in Remote Control.
 - Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
@@ -56,9 +55,11 @@ Build order:
    2. `sudo -k; sudo true` inside the remember window: one press;
    3. one deliberately wrong password: the retry prompt appears;
    4. a NOPASSWD command (`sudo systemctl start tailscaled`) with the field empty: it runs with no password prompt;
-   5. text in the composer: the pane opens unfocused, with the field hidden and the ctrl+x Tab line shown.
+   5. text in the composer: the pane opens unfocused, with the field hidden and the ctrl+x Tab line shown;
+   6. a command that needs a password, approved with the field empty, then Deny on the password prompt that follows: no faillock row (D26, D29);
+   7. at session start, note any permission prompt for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id` or `faillock`. A refused read falls back to defaults without saying so.
 
-   Afterwards, `faillock --user $USER` should show only step 3's strike.
+   Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).
 
 Later: `allowSubagents`; a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
