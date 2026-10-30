@@ -3,10 +3,21 @@
 # See docs/spec.md § Request protocol.
 
 here=$(dirname "$(readlink -f "$0")")
-if [ -z "${DOORMAN_DIR:-}" ]; then
-  echo "doorman isn't running, so there is no password to give sudo." >&2
+
+# A helper that fails costs sudo a faillock strike, and a killed sudo costs none
+# (docs/gotchas.md § pam_faillock). So every failure kills the parent, once the
+# note is printed, but only while that parent is still a real sudo (effective uid 0).
+fail() {
+  printf '%s\n' "$1" >&2
+  parent=$(awk '/^PPid:/ { print $2 }' /proc/$$/status 2>/dev/null)
+  if [ "$parent" = "$PPID" ] && [ "$(cat "/proc/$PPID/comm" 2>/dev/null)" = sudo ] &&
+    [ "$(awk '/^Uid:/ { print $3 }' "/proc/$PPID/status" 2>/dev/null)" = 0 ]; then
+    kill -KILL "$PPID" 2>/dev/null
+  fi
   exit 1
-fi
+}
+
+[ -n "${DOORMAN_DIR:-}" ] || fail "doorman isn't running, so there is no password to give sudo."
 
 . "$here/doorman-lib.sh"
 doorman_ask password
@@ -15,5 +26,4 @@ if [ "$DOORMAN_STATUS" = ok ]; then
   printf '%s\n' "$DOORMAN_NOTE"
   exit 0
 fi
-printf '%s\n' "${DOORMAN_NOTE:-doorman: no password}" >&2
-exit 1
+fail "${DOORMAN_NOTE:-doorman: no password}"

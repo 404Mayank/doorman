@@ -141,6 +141,15 @@ run_cases() {
   status=$?
   [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && [ "$(cat "$tmp/e")" = 'doorman: no' ]
   check 'the helper fails on deny' $?
+  # A parent named sudo that isn't root is left alone: only a real sudo is killed.
+  mkdir -p "$tmp/named"
+  printf '#!/bin/sh\n"$@"\necho survived\n' >"$tmp/named/sudo"
+  chmod +x "$tmp/named/sudo"
+  "$tmp/named/sudo" $SH "$bin/doorman-askpass" 'prompt' >"$tmp/o" 2>"$tmp/e" &
+  respond 'deny\ndoorman: no\n'
+  wait $!
+  [ "$(cat "$tmp/o")" = survived ] && [ "$(cat "$tmp/e")" = 'doorman: no' ]
+  check 'a deny kills no parent but a real sudo' $?
 
   # The watchdog answers when nothing does.
   start=$(date +%s)

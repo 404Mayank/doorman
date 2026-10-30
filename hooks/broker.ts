@@ -8,8 +8,8 @@ import { planShim } from './shim-plan'
 
 export type Run = { id: string; command: string; agentId?: string; found: Found[] }
 
-/** Text for one requester's reply FIFO. `kill`: a sudo waiting for a password, killed first so the stop costs no faillock strike. */
-export type Reply = { fifo: string; text: string; kill?: number }
+/** Text for one requester's reply FIFO. */
+export type Reply = { fifo: string; text: string }
 
 export type Prompt = {
   id: number
@@ -75,8 +75,6 @@ const lockedNote = (until: number, now: number) =>
 const deny = (fifo: string, note: string): Reply => ({ fifo, text: `deny\n${note}` })
 const exec = (fifo: string, drop: number[]): Reply => ({ fifo, text: ['exec', ...drop].join(' ') })
 const deniedNote = (note: string) => (note === '' ? 'doorman: denied by user' : `doorman: denied by user: ${note}`)
-// A password prompt's sudo is already in PAM: kill it before the helper is denied.
-const stop = (item: Queued, note: string): Reply => (item.kind === 'password' ? { ...deny(item.fifo, note), kill: item.sudoPid } : deny(item.fifo, note))
 
 export const head = (broker: Broker): Prompt | undefined => broker.queue[0]
 
@@ -131,7 +129,7 @@ export const onAnswer = (
   broker.queue.splice(index, 1)
 
   if (item.kind === 'password') {
-    if ('deny' in answer || answer.password === undefined) return [stop(item, deniedNote('deny' in answer ? answer.deny : ''))]
+    if ('deny' in answer || answer.password === undefined) return [deny(item.fifo, deniedNote('deny' in answer ? answer.deny : ''))]
     if (item.sudoPid !== undefined) {
       broker.passwords.set(item.sudoPid, answer.password)
       broker.sent.set(item.sudoPid, (broker.sent.get(item.sudoPid) ?? 0) + 1)
@@ -145,7 +143,7 @@ export const onAnswer = (
     const replies = [deny(item.fifo, note)]
     if (item.run !== undefined) {
       broker.verdicts.set(item.run.id, { kind: 'denied', note })
-      for (const other of broker.queue.filter(one => one.run?.id === item.run?.id)) replies.push(stop(other, note))
+      for (const other of broker.queue.filter(one => one.run?.id === item.run?.id)) replies.push(deny(other.fifo, note))
       broker.queue = broker.queue.filter(one => one.run?.id !== item.run?.id)
     }
     return replies
@@ -175,11 +173,10 @@ export const onPassword = (
   const isPlanned = plan !== undefined && expected !== undefined && expected.length === sudoArgs.length && expected.every((word, index) => word === sudoArgs[index])
   if (!isRealSudo || !holdsFifo || !isPlanned) return [deny(fifo, NOT_VERIFIED)]
 
-  const killed = (note: string): Reply[] => [{ ...deny(fifo, note), kill: sudoPid }]
   const sent = broker.sent.get(sudoPid) ?? 0
   // One retry at most: each wrong try is a faillock strike (D29).
-  if (sent >= 2) return killed(TWICE_WRONG)
-  if (lock?.kind === 'locked') return killed(lockedNote(lock.until, now))
+  if (sent >= 2) return [deny(fifo, TWICE_WRONG)]
+  if (lock?.kind === 'locked') return [deny(fifo, lockedNote(lock.until, now))]
 
   const isRetry = sent > 0
   if (isRetry) {
@@ -203,14 +200,14 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
   const replies: Reply[] = []
   for (const item of broker.queue.filter(one => one.expiresAt <= now)) {
     if (item.kind === 'approve' && item.run !== undefined) broker.verdicts.set(item.run.id, { kind: 'denied', note: TIMED_OUT })
-    replies.push(stop(item, item.kind === 'password' ? 'doorman: password prompt timed out' : TIMED_OUT))
+    replies.push(deny(item.fifo, item.kind === 'password' ? 'doorman: password prompt timed out' : TIMED_OUT))
   }
   broker.queue = broker.queue.filter(one => one.expiresAt > now)
   return replies
 }
 
 export const onRunEnd = (broker: Broker, runId: string): Reply[] => {
-  const replies = broker.queue.filter(one => one.run?.id === runId).map(one => stop(one, RUN_ENDED))
+  const replies = broker.queue.filter(one => one.run?.id === runId).map(one => deny(one.fifo, RUN_ENDED))
   broker.queue = broker.queue.filter(one => one.run?.id !== runId)
   broker.verdicts.delete(runId)
   for (const [pid, plan] of broker.plans) {

@@ -5,5 +5,19 @@
   "author": {
     "name": "Mayank"
   },
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "timeoutSeconds": {
+      "type": "number",
+      "title": "Prompt timeout (seconds)",
+      "description": "How long a doorman prompt waits before it denies. Keep it under the Bash tool's 120-second default, or the Bash call can give up first.",
+      "default": 90
+    },
+    "rememberMinutes": {
+      "type": "number",
+      "title": "Remember the password (minutes)",
+      "description": "How long a typed password is kept in memory, so approving needs one press. 0 asks every time. It's never written to disk. A change reloads doorman, which drops any waiting request and the remembered password.",
+      "default": 5
+    }
+  }
 }

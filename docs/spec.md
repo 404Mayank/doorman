@@ -55,6 +55,7 @@ Residual risks:
 | Request | One line on `req`: `approve <pid> r.<id>` (shim) or `password <pid> r.<id>` (askpass helper). Under PIPE_BUF, so writes are atomic; writers open `req` read-write, so they never block. Nothing else is in a request |
 | Requester | `bin/doorman-lib.sh`: creates its reply FIFO and holds it open on fd 4, writes the line, waits for the reply. Its watchdog (`DOORMAN_WAIT`) answers "no answer" itself, and keeps none of the caller's stdio, so the Bash call can end |
 | Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` with a short timeout (`send` in `hooks/register.ts`). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
+| Helper failure | `bin/doorman-askpass` kills its real sudo after printing the note, so the failure costs no faillock strike (§ Password) |
 | Listener down | The requester checks `req` and the pidfile (`kill -0`) and denies at once: "doorman isn't running". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
 
 ## Verification (D17)
@@ -135,7 +136,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **A deny or timeout covers the run.** Every later request in that run, queued or new, is denied with the same note (D21).
 - **Unmatched requests** (the run can't be matched, or has ended) are shown as such and need their own approval.
 - **A subagent's run** is denied (D5).
-- **Timeouts:** `TIMEOUT_MS` in `hooks/register.ts` (D27). They're counted from a request's arrival, so queued requests expire before the requester's watchdog.
+- **Timeouts:** the `timeoutSeconds` option (§ Options, D27). They're counted from a request's arrival, so queued requests expire before the requester's watchdog.
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.
 - **M1 (current build):** `CAN_EXEC` in `hooks/register.ts` is false. An approval still answers the shim with a deny note, so no real sudo runs and PAM is never reached. D21 stays off with it.
 
@@ -151,7 +152,7 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 
 **Wrong password:** sudo calls the helper again from the same pid. doorman drops the held password, including the remembered one, and asks again, with "wrong password". It never answers automatically after that. A third call from that pid is stopped without asking (D29).
 
-**Stopping a sudo that waits for a password** (D29): the reply carries `kill`, and the mod kills that sudo before it denies the helper. A helper's deny alone would cost a faillock strike. This covers the retry limit, a cancel, a timeout, a run that ends and a locked account. An unverified request is denied with no kill.
+**Stopping a sudo that waits for a password** (D29): whenever the askpass helper fails, it prints the note and then kills its parent with `kill -KILL`, but only while that parent is still the real sudo (`comm` is `sudo`, effective uid 0). That's `fail` in `bin/doorman-askpass`. A failing helper alone would cost a faillock strike. This covers every failure: the retry limit, a cancel, a timeout, a run that ends, a locked account, an unverified request, and the helper's own watchdog.
 
 **Lockout check:** before asking for a password, doorman checks `faillock --user $USER`. If the account is locked, it says so instead of collecting a password that would be rejected. `hooks/faillock.ts` reads `/etc/security/faillock.conf`, falling back to pam_faillock's defaults, but not the `pam_faillock.so` arguments in `/etc/pam.d` (gotchas § pam_faillock).
 
@@ -160,28 +161,39 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 ## Prompt pane (`hooks/pane.tsx`)
 
 - **Shows:**
-  - `$ sudo …`, the request's argv;
+  - `$ sudo …`, the request's argv (for a password prompt, the approved argv);
   - "Claude ran: …", the matched Bash command, or "Couldn't match this to a Bash command";
   - "Approving covers: …" when the command has more than one sudo;
-  - the seconds left, and how many requests wait behind this one.
+  - the seconds left, and how many requests wait behind this one;
+  - on a password prompt: "sudo asked for your password", "Wrong password" on a retry, and "Asked by: the real sudo, running as root (pid N)" (D9);
+  - the faillock state: locked (no password field then), or the wrong passwords left once some are used;
+  - "Your password is remembered" while one is held (D15).
 - **Takes:**
+  - a masked password field (below), unless a password is held or the account is locked;
   - a deny-reason `Input`, where Enter denies;
   - Approve and Deny buttons.
+- **Password field:**
+  - `InputProps` has no mask, so it's drawn as bullets and `unmask` rebuilds the real text from each change. Typing is assumed to happen at the end; an edit mid-way clears the field.
+  - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.
+  - Enter in the field approves. An empty field approves with no password (a NOPASSWD command).
+  - The field is drawn only while the pane has the keyboard (`isFocused`). Until then the pane says to press ctrl+x then Tab before typing, so a password never goes into Claude's composer.
 - **Queue:** one request at a time.
 - **Opening:** the pane opens and asks for focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.
-- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28: refused once stray text sat in the composer, granted when it was empty). So while the pane lacks the keyboard it says how to take it, ctrl+x then Tab or a click. Tab then walks the reason field and the buttons.
-- **Mobile:** no `Input` there, so it shows the buttons only. M2: Approve only while a password is held; otherwise deny with "password needed at the computer". Whether a mod pane reaches Remote Control is **(unverified)**.
-- **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, and whether the pane is placed. Never the password.
+- **Focus:** `focus: true` on open is only a request: the surface grants it only while the prompt has the keys over an empty composer (verified live 2026-10-28: refused once stray text sat in the composer, granted when it was empty). So while the pane lacks the keyboard it says how to take it, ctrl+x then Tab or a click. The password field has `autoFocus`, and Tab then walks the reason field and the buttons.
+- **Mobile** (`e.surface === 'mobile'`): no fields. Approve is shown only while a password is held. Otherwise the pane says "Password needed at the computer" and offers Deny. It doesn't deny by itself, because the same prompt may be open at the computer. Whether a mod pane reaches Remote Control is **(unverified)**.
+- **State:** drawn from `$.state` (`types/index.d.ts`): the prompt view, the time, whether the pane is placed, and the redraw counter. Never the password.
 
 ## Options (`userConfig`)
 
+Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register.ts`).
+
 | Option | Default | Meaning |
 |:---|:---|:---|
-| `timeoutSeconds` | 90 | Prompt timeout (`TIMEOUT_MS` in `hooks/register.ts` until M2 adds the option) |
-| `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run |
-| `rememberAcrossSessions` | off | Store the password across sessions in the Secret Service keyring (`secret-tool`); turning it on shows the warning, and it reports unavailable without a keyring (D16) |
+| `timeoutSeconds` | 90 | Prompt timeout. `DOORMAN_WAIT` follows it, 15 s longer |
+| `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run. Off whatever the value when `/proc/sys/kernel/yama/ptrace_scope` is 0 or missing (D15) |
+| `rememberAcrossSessions` | off | Not built yet (D16): store the password across sessions in the Secret Service keyring (`secret-tool`); turning it on shows the warning, and it reports unavailable without a keyring |
 
-None is in `plugin.json` yet (M2). They will apply live. Later: `allowSubagents` (default off).
+A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped. Later: `allowSubagents` (default off).
 
 ## Out of scope
 

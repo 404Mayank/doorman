@@ -153,7 +153,7 @@ describe('password requests', () => {
   })
 })
 
-describe('stopping a sudo that waits for a password', () => {
+describe('ending a password request', () => {
   const asked = () => {
     const { broker } = approve(undefined, { args: ['true'], run: run('sudo true') })
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
@@ -163,13 +163,13 @@ describe('stopping a sudo that waits for a password', () => {
   test('the password prompt shows the approved argv and the Bash command', () => {
     expect(head(asked())).toMatchObject({ kind: 'password', argv: ['true'], sudoPid: 10, run: { command: 'sudo true' } })
   })
-  test('a cancel kills sudo before the helper is denied, so it costs no strike', () => {
+  test('a cancel denies the helper, which then kills its sudo', () => {
     const broker = asked()
-    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user', kill: 10 }])
+    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user' }])
   })
-  test('a timeout and a run end kill it too', () => {
-    expect(onTick(asked(), 2 + T)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: password prompt timed out', kill: 10 }])
-    expect(onRunEnd(asked(), 'run:sudo true')).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: the Bash command ended', kill: 10 }])
+  test('a timeout and a run end deny it too', () => {
+    expect(onTick(asked(), 2 + T)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: password prompt timed out' }])
+    expect(onRunEnd(asked(), 'run:sudo true')).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: the Bash command ended' }])
   })
   test('a third request from one sudo is stopped without asking: one retry at most', () => {
     const { broker } = approve()
@@ -180,7 +180,6 @@ describe('stopping a sudo that waits for a password', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'worse' }, 3)
     const third = ask()
     expect(third).toHaveLength(1)
-    expect(third[0]?.kill).toBe(10)
     expect(third[0]?.text).toContain('wrong password twice')
     expect(head(broker)).toBeUndefined()
   })
@@ -189,11 +188,7 @@ describe('stopping a sudo that waits for a password', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 0)
     const lock = { kind: 'locked', until: 2 + 5 * 60_000 } as const
     const replies = onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
-    expect(replies).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: your account is locked by pam_faillock for 5 more min; sudo would reject even the right password.', kill: 10 }])
-  })
-  test('an unverified request is denied without a kill', () => {
-    const replies = onPassword(createBroker(), { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: [], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T })
-    expect(replies[0]?.kill).toBeUndefined()
+    expect(replies).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: your account is locked by pam_faillock for 5 more min; sudo would reject even the right password.' }])
   })
 })
 

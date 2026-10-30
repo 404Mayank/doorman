@@ -1,19 +1,20 @@
 import { atom, update } from 'claude-code'
 import type { ProcessRunInit, Register } from 'claude-code'
 
-import { createBroker, head, onAnswer, onApprove, onPassword, onRunEnd, onTick } from './broker'
+import { createBroker, head, isHeld, onAnswer, onApprove, onPassword, onRunEnd, onTick } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
+import { lockState, parseFaillock, parseFaillockConf } from './faillock'
+import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
-import { PANE, PANE_OPTIONS, registerUi } from './pane'
+import { forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { matchRun } from './runs'
 import type { PromptView } from '../types'
 
 // M1: no password entry yet, so an approval still refuses at the shim and D21 stays off.
 const CAN_EXEC = false
-const TIMEOUT_MS = 90_000
 const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/
 
 // The same state the pane draws (hooks/pane.tsx); the engine wants each written here.
@@ -24,7 +25,7 @@ const placedState = atom({ plugin: 'doorman', key: 'isPlaced' } as const, false)
 // What the machinery needs from the engine, as closures session.start builds over its
 // `$` (the engine wants `$` spelled at each call site, never passed around).
 type Io = {
-  run: (argv: readonly string[], init?: ProcessRunInit) => Promise<{ stdout: string }>
+  run: (argv: readonly string[], init?: ProcessRunInit) => Promise<{ exitCode: number; stdout: string }>
   read: (path: string) => Promise<string>
   fdTargets: (pid: number) => Promise<string[]>
   now: () => Promise<number>
@@ -36,9 +37,12 @@ type Io = {
 
 // Running Bash calls, for matching a sudo request to the command it came from.
 const running = new Map<string, { command: string; agentId?: string; found: Found[] }>()
-const broker = createBroker({ canExec: CAN_EXEC })
+// Both set from the plugin's options in register (userConfig in .claude-plugin/plugin.json).
+let broker = createBroker({ canExec: CAN_EXEC })
+let timeoutMs = 90_000
 let io: Io | undefined
 let context: { root: string; dir: string; claudePid: number } | undefined
+let account: { user: string; conf: FaillockConf } | undefined
 // A verified shim request from a matched run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
 let shownPromptId: number | undefined
@@ -50,9 +54,20 @@ const send = async (replies: readonly Reply[]) => {
   }
 }
 
+// pam_faillock's state now, or undefined where it can't be read (no faillock binary).
+const lockNow = async (now: number): Promise<Lock | undefined> => {
+  if (io === undefined || account === undefined) return undefined
+  const { user, conf } = account
+  const argv = ['faillock', ...(conf.dir === undefined ? [] : ['--dir', conf.dir]), '--user', user]
+  const result = await io.run(argv, { env: { TZ: 'UTC0' }, timeoutMs: 2000 }).catch(() => undefined)
+  return result?.exitCode === 0 ? lockState(parseFaillock(result.stdout), conf, now) : undefined
+}
+
 const syncUi = async () => {
   if (io === undefined) return
   const prompt = head(broker)
+  const now = await io.now()
+  const lock = prompt?.lock
   const view: PromptView | null =
     prompt === undefined
       ? null
@@ -60,13 +75,18 @@ const syncUi = async () => {
           id: prompt.id,
           kind: prompt.kind,
           argv: prompt.argv,
-          command: prompt.run?.command === '' ? undefined : prompt.run?.command,
+          command: prompt.run?.command,
           sudos: (prompt.run?.found ?? []).filter(one => one.kind === 'sudo').map(one => one.words.slice(1)),
           expiresAt: prompt.expiresAt,
           isRetry: prompt.isRetry,
           waiting: broker.queue.length - 1,
+          isPasswordHeld: isHeld(broker, now),
+          sudoPid: prompt.sudoPid,
+          lockedUntil: lock?.kind === 'locked' ? lock.until : undefined,
+          triesLeft: lock?.kind === 'open' && lock.left !== undefined && lock.left < (account?.conf.deny ?? 0) ? lock.left : undefined,
         }
-  await io.setView(view, await io.now())
+  await io.setView(view, now)
+  if (prompt?.id !== shownPromptId) forgetTyped(prompt?.id)
   if (prompt === undefined) {
     if (shownPromptId !== undefined) await io.close()
     shownPromptId = undefined
@@ -108,7 +128,7 @@ const handleRequest = async (line: string) => {
     const call = runId === undefined ? undefined : running.get(runId)
     const run: Run | undefined = runId === undefined || call === undefined ? undefined : { id: runId, ...call }
     if (run !== undefined) hasSeenShim = true
-    await send(onApprove(broker, { pid, fifo, args: cmdline.slice(at + 1), run, now, timeoutMs: TIMEOUT_MS }))
+    await send(onApprove(broker, { pid, fifo, args: cmdline.slice(at + 1), run, now, timeoutMs, lock: await lockNow(now) }))
   } else {
     if (cmdline === undefined || !cmdline.includes(`${root}/bin/doorman-askpass`)) {
       return refuse('doorman: this request did not come from the doorman askpass helper.')
@@ -117,18 +137,21 @@ const handleRequest = async (line: string) => {
     if (sudoPid === undefined) return refuse('doorman: the sudo behind this request has gone.')
     const sudoArgs = (await cmdlineOf(sudoPid))?.slice(1) ?? []
     const isReal = await isRealSudo(sudoPid, read)
-    await send(onPassword(broker, { pid, fifo, sudoPid, sudoArgs, isRealSudo: isReal, holdsFifo: isHolding, now, timeoutMs: TIMEOUT_MS }))
+    await send(onPassword(broker, { pid, fifo, sudoPid, sudoArgs, isRealSudo: isReal, holdsFifo: isHolding, now, timeoutMs, lock: await lockNow(now) }))
   }
   await syncUi()
 }
 
-const answer = async (promptId: number, reply: { approve: true } | { deny: string }) => {
+const answer = async (promptId: number, reply: { approve: true; password?: string } | { deny: string }) => {
   if (io === undefined) return
   await send(onAnswer(broker, promptId, reply, await io.now()))
   await syncUi()
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  timeoutMs = Number(options.timeoutSeconds) * 1000
+  broker = createBroker({ canExec: CAN_EXEC, rememberMs: Number(options.rememberMinutes) * 60_000 })
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const root = $.plugin.root
@@ -140,6 +163,12 @@ export const register: Register = on => {
     }
     const dir = `${runtime}/doorman/${claudePid}`
     context = { root, dir, claudePid }
+    const user = (await $.process.run(['id', '-un'])).stdout.trim()
+    const conf = parseFaillockConf(await $.fs.read('/etc/security/faillock.conf').then(String, () => ''))
+    account = user === '' ? undefined : { user, conf }
+    // Remembering needs ptrace_scope >= 1, so Claude's Bash can't read the mod's memory (D15).
+    const ptraceScope = await $.fs.read('/proc/sys/kernel/yama/ptrace_scope').then(String, () => '0')
+    if (ptraceScope.trim() === '0') broker.rememberMs = 0
     io = {
       run: (argv, init) => $.process.run(argv, init),
       read: async path => String(await $.fs.read(path)),
@@ -176,7 +205,7 @@ export const register: Register = on => {
     const path = (await $.env.get('PATH')) ?? ''
     if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
     await $.env.set('DOORMAN_DIR', dir)
-    await $.env.set('DOORMAN_WAIT', String(TIMEOUT_MS / 1000 + 15))
+    await $.env.set('DOORMAN_WAIT', String(timeoutMs / 1000 + 15))
 
     // The listener lives as long as the module (docs/gotchas.md § Live spike).
     void (async () => {
@@ -194,7 +223,7 @@ export const register: Register = on => {
     })()
 
     $.clock.every(1000, () => {
-      if (broker.queue.length === 0) return
+      if (broker.queue.length === 0 && broker.remembered === undefined) return
       void (async () => {
         await send(onTick(broker, await $.clock.now()))
         await syncUi()
@@ -235,7 +264,7 @@ export const register: Register = on => {
   registerUi(
     on,
     {
-      approve: promptId => answer(promptId, { approve: true }),
+      approve: (promptId, password) => answer(promptId, { approve: true, password }),
       deny: (promptId, note) => answer(promptId, { deny: note }),
     },
     { canExec: CAN_EXEC },

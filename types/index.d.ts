@@ -13,6 +13,14 @@ export type PromptView = {
   isRetry: boolean
   /** Requests waiting behind this one. */
   waiting: number
+  /** A password is remembered (D15): Approve needs no typing. */
+  isPasswordHeld: boolean
+  /** For a password prompt: the real sudo asking, verified through /proc. */
+  sudoPid?: number
+  /** pam_faillock locks the account until then (Infinity: until a reset). */
+  lockedUntil?: number
+  /** Wrong passwords left before pam_faillock locks, once some are used. */
+  triesLeft?: number
 }
 
 declare module 'claude-code' {
@@ -21,6 +29,8 @@ declare module 'claude-code' {
       prompt: PromptView | null
       now: number
       isPlaced: boolean
+      /** Bumped on each keystroke in the password field, to redraw its bullets. Never the text or its length. */
+      typed: number
     }
   }
 }

@@ -10,9 +10,10 @@ export const PANE = 'doorman'
 const promptState = atom({ plugin: 'doorman', key: 'prompt' } as const, null)
 const nowState = atom({ plugin: 'doorman', key: 'now' } as const, 0)
 const placedState = atom({ plugin: 'doorman', key: 'isPlaced' } as const, false)
+const typedState = atom({ plugin: 'doorman', key: 'typed' } as const, 0)
 
 export type Actions = {
-  approve: (promptId: number) => Promise<void>
+  approve: (promptId: number, password?: string) => Promise<void>
   deny: (promptId: number, note: string) => Promise<void>
 }
 
@@ -22,26 +23,71 @@ const quote = (word: string) => (/^[A-Za-z0-9_.\/:=@%+,-]+$/.test(word) ? word :
 export const shellText = (words: readonly string[]) => words.map(quote).join(' ')
 
 const secondsLeft = (prompt: PromptView, now: number) => Math.max(0, Math.ceil((prompt.expiresAt - now) / 1000))
+const minutesLeft = (until: number, now: number) => Math.max(1, Math.ceil((until - now) / 60_000))
+
+// InputProps has no mask, so the field is drawn as bullets and the real text rebuilt
+// from each change: leading bullets keep that many typed characters, and what follows
+// them is new typing. Anything else (an edit in the middle) is undefined: start over.
+const MASK = '•'
+export const unmask = (real: string, value: string): string | undefined => {
+  const kept = value.length - value.replace(/^•+/, '').length
+  const rest = value.slice(kept)
+  return rest.includes(MASK) || kept > real.length ? undefined : real.slice(0, kept) + rest
+}
+
+// The password being typed, per prompt. Only here: never in $.state.
+const typed = new Map<number, string>()
+const cleared = new Set<number>()
+
+/** Drops what was typed for every prompt but `keepId`. */
+export const forgetTyped = (keepId?: number) => {
+  for (const id of typed.keys()) if (id !== keepId) typed.delete(id)
+  for (const id of cleared) if (id !== keepId) cleared.delete(id)
+}
 
 export const registerUi = (on: On, actions: Actions, options: { canExec: boolean }) => {
   // What the person typed as a deny reason, per prompt. Not secret.
   const notes = new Map<number, string>()
 
+  const approve = (promptId: number) => {
+    const password = typed.get(promptId)
+    forgetTyped()
+    return actions.approve(promptId, password === '' ? undefined : password)
+  }
+  const deny = (promptId: number, note: string) => {
+    forgetTyped()
+    return actions.deny(promptId, note)
+  }
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
     const { Box, Text, Button } = elements
-    // The mobile surface has no Input.
-    const Input = 'Input' in elements ? elements.Input : undefined
+    // The mobile app draws no field, though resolve may still hand out Input there (gotchas § Mod API).
+    const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
     const prompt = await read($, promptState)
     if (prompt === null) return <Text dimColor>No sudo request is waiting.</Text>
     const now = await read($, nowState)
+    // Read so a keystroke redraws the bullets.
+    await read($, typedState)
+
+    const isPasswordPrompt = prompt.kind === 'password'
+    const takesPassword = Input !== undefined && !prompt.isPasswordHeld && prompt.lockedUntil === undefined
+    const canApprove = Input !== undefined || prompt.isPasswordHeld
+    const onPassword = (value: string) => {
+      const next = unmask(typed.get(prompt.id) ?? '', value)
+      if (next === undefined) cleared.add(prompt.id)
+      else cleared.delete(prompt.id)
+      typed.set(prompt.id, next ?? '')
+      void update($, typedState, count => count + 1)
+    }
 
     return (
       <Box flexDirection="column">
         <Text bold>
-          sudo is waiting for you · {secondsLeft(prompt, now)}s
+          {isPasswordPrompt ? 'sudo asked for your password' : 'sudo is waiting for you'} · {secondsLeft(prompt, now)}s
           {prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''}
         </Text>
+        {prompt.isRetry && <Text bold>Wrong password: one more try, then doorman stops sudo.</Text>}
         <Text>$ {shellText(['sudo', ...prompt.argv])}</Text>
         {prompt.command === undefined ? (
           <Text dimColor>Couldn't match this to a Bash command Claude ran: approve only if you expected it.</Text>
@@ -49,21 +95,52 @@ export const registerUi = (on: On, actions: Actions, options: { canExec: boolean
           <Text dimColor>Claude ran: {prompt.command}</Text>
         )}
         {prompt.sudos.length > 1 && <Text dimColor>Approving covers: {prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}</Text>}
+        {isPasswordPrompt && prompt.sudoPid !== undefined && (
+          <Text dimColor>Asked by: the real sudo, running as root (pid {prompt.sudoPid}), for the command you approved</Text>
+        )}
         {!options.canExec && <Text dimColor>This build doesn't run sudo yet: Approve answers Claude with a note instead.</Text>}
+        {prompt.lockedUntil !== undefined && (
+          <Text bold>
+            Your account is locked by pam_faillock{' '}
+            {prompt.lockedUntil === Infinity ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}. Only a command
+            that needs no password can run.
+          </Text>
+        )}
+        {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.</Text>}
+        {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}
+        {takesPassword && !e.props.isFocused && (
+          <Text bold>Press ctrl+x then Tab (or click here) before typing your password: until then your keys go to Claude's chat.</Text>
+        )}
+        {takesPassword && e.props.isFocused && (
+          <Input
+            key="password"
+            autoFocus
+            label="sudo password (only your password goes here; Enter approves): "
+            value={MASK.repeat((typed.get(prompt.id) ?? '').length)}
+            onInput={onPassword}
+            onSubmit={(value: string) => {
+              onPassword(value)
+              void approve(prompt.id)
+            }}
+          />
+        )}
+        {takesPassword && e.props.isFocused && cleared.has(prompt.id) && <Text dimColor>The field was edited mid-way, so it was cleared: type the password again.</Text>}
+        {takesPassword && e.props.isFocused && !isPasswordPrompt && <Text dimColor>Leave it empty if this command needs no password.</Text>}
         {Input !== undefined && (
           <Input
             key="reason"
             label="Deny reason (optional, Enter denies): "
             onInput={(value: string) => void notes.set(prompt.id, value)}
-            onSubmit={(value: string) => void actions.deny(prompt.id, value)}
+            onSubmit={(value: string) => void deny(prompt.id, value)}
           />
         )}
+        {!canApprove && <Text>Password needed at the computer: approve it there, or deny here.</Text>}
         <Box>
-          <Button key="approve" variant="primary" label="Approve" onPress={() => void actions.approve(prompt.id)} />
-          <Text> </Text>
-          <Button key="deny" label="Deny" onPress={() => void actions.deny(prompt.id, notes.get(prompt.id) ?? '')} />
+          {canApprove && <Button key="approve" variant="primary" label="Approve" onPress={() => void approve(prompt.id)} />}
+          {canApprove && <Text> </Text>}
+          <Button key="deny" label="Deny" onPress={() => void deny(prompt.id, notes.get(prompt.id) ?? '')} />
         </Box>
-        {!e.props.isFocused && <Text bold>Press ctrl+x then Tab (or click here) to use this prompt; until then your keys go to Claude.</Text>}
+        {!e.props.isFocused && !takesPassword && <Text bold>Press ctrl+x then Tab (or click here) to use this prompt; until then your keys go to Claude.</Text>}
       </Box>
     )
   })

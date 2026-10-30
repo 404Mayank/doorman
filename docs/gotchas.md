@@ -34,7 +34,7 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 `/etc/pam.d/system-auth` uses `pam_faillock`, and `/etc/security/faillock.conf` is all defaults: lock after 3 failures within 15 min, for 10 min. These are pam_faillock's documented defaults, not read from a file. `faillock --user $USER` lists the failures without root.
 
 - **A helper that exits 1 costs a strike.** Verified 2026-10-30: `SUDO_ASKPASS=<exit 1> sudo -A -k true` printed "no password was provided", and `faillock` gained a `V` row. Three of them would lock the user out of sudo everywhere for 10 min.
-- **Killing sudo while askpass waits costs none.** Verified 2026-10-30: `kill -KILL <sudo pid>` sent as the user succeeded, since sudo's real uid is the user's. sudo exited 137 and `faillock` gained no row. So doorman stops a sudo that is waiting for a password by killing it before denying the helper (D29).
+- **Killing sudo while askpass waits costs none.** Verified 2026-10-30: `kill -KILL <sudo pid>` sent as the user succeeded, since sudo's real uid is the user's. sudo exited 137 and `faillock` gained no row. So doorman's askpass helper kills its sudo whenever it fails (D29).
 - **The table's rows.** With `TZ=UTC0`, `faillock --user` prints its times in UTC. A row looks like `2026-10-30 02:32:56 SVC   sudo   …   V`, and only `V` rows count. `hooks/faillock.ts` parses this.
 - While the account is locked, the correct password is rejected with "Sorry, try again", and those attempts aren't recorded.
 - After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
@@ -72,6 +72,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
+- In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
 - `InputProps` has no mask prop. A masked field has to show bullets and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
