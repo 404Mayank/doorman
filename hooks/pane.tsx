@@ -40,6 +40,13 @@ export const askOptions = (prompt: PromptView) => ({ options: prompt.isPasswordH
 // A clock time as HH:MM:SS, `offsetMs` from UTC (the dialog is drawn once, so it states when, not how long).
 const clockTime = (time: number, offsetMs: number) => new Date(time + offsetMs).toISOString().slice(11, 19)
 
+// The request number in an approval question, which names its prompt.
+const ASKED = /^Run as root\? \(#(\d+), answer by /m
+export const askedPromptId = (question: string) => {
+  const match = ASKED.exec(question)
+  return match === null ? undefined : Number(match[1])
+}
+
 /** The approval question for Claude Code's dialog: short lines, since it's read on a phone too. */
 export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number) => {
   const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
@@ -162,6 +169,23 @@ export const registerUi = (on: On, actions: Actions) => {
           {prompt.isPasswordHeld && <Button key="forget" label="Forget password" onPress={() => void actions.forget()} />}
         </Box>
         {!e.props.isFocused && !takesPassword && <Text bold>Press ctrl+x then Tab (or click here) to use this prompt; until then your keys go to Claude.</Text>}
+      </Box>
+    )
+  })
+
+  // The mod can't close its dialog, so one whose request has ended (a timeout, its Bash
+  // call gone) says so above the question until the person dismisses it.
+  on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
+    const [first] = e.props.questions as { question?: string }[]
+    const id = askedPromptId(first?.question ?? '')
+    if (id === undefined) return next(e)
+    const prompt = await read($, promptState)
+    if (prompt?.kind === 'approve' && prompt.id === id) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        <Text bold>This request has ended, so any answer does nothing: press Esc to close it.</Text>
+        {await next(e)}
       </Box>
     )
   })

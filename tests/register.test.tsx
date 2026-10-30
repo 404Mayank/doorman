@@ -47,6 +47,8 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   on('env.set', () => ({ value: {} }))
   on('ui.log', () => ({ value: undefined }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
+  // The engine's own drawing of the question dialog.
+  on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 0 }))
   on('process.run', (_, e) => {
     if (e.argv[0] === 'sh') return ran('100\n')
     if (e.argv[0] === 'id') return ran('zyrus\n')
@@ -403,5 +405,34 @@ describe('the one-word guard', () => {
     stubFlow(on, world, [])
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     expect((await $.prompt.submit({ text: 'hunter2', origin: { kind: 'composer' }, wait: false })).drop).toBeUndefined()
+  })
+})
+
+describe('a dialog left up', () => {
+  const dialog = (question: string) => ({
+    plugin: 'doorman',
+    component: 'AskUserQuestion' as const,
+    props: { tool: 'AskUserQuestion', questions: [{ question, header: 'doorman sudo', options: [{ label: 'Deny' }, { label: 'Approve' }] }] as unknown[] },
+  })
+
+  test("says its request has ended once it's no longer the one asked", async ($, on) => {
+    const world = newWorld({ answers: [DENY] })
+    stubOne(on, 'approve 10 r.10.5', shim, world)
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await settle($)
+    for (const surface of ['terminal', 'mobile'] as const) {
+      const ui = await $.ui.mount({ ...dialog('$ sudo true\nRun as root? (#1, answer by 07:00:00)'), surface })
+      expect(await ui.find({ type: 'Text', text: /This request has ended/ })).toBeDefined()
+      await ui.unmount()
+    }
+  })
+
+  test('leaves other questions alone', async ($, on) => {
+    const world = newWorld()
+    stubOne(on, 'approve 10 r.10.5', () => '/usr/bin/python3\0', world)
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...dialog('Which colour?'), surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /This request has ended/ })).toBeUndefined()
+    await ui.unmount()
   })
 })

@@ -68,7 +68,13 @@ Build order:
    Done live in the new flow (2026-10-30, Claude Code 2.1.312):
    - the approval dialog on Android Remote Control: Approve ran `sudo true`, and text under Other denied with "denied by user: <text>";
    - the answer-by time matched the phone's local clock;
-   - the terminal's password pane took the cursor and showed braille cells.
+   - the terminal's password pane took the cursor and showed braille cells;
+   - the decluttered pane, the wrong-password retry, "press 1" and the one-word guard worked;
+   - an unanswered approval timed out to Claude as "approval timed out", but its dialog stayed up, and a late answer only logged that the request had ended. The "has ended" line was added after this;
+   - an unanswered password pane closed on timeout, and sudo was killed (exit 137).
+
+   Not yet run: the thief. It needs another process, because Claude's turn is blocked on the Bash call while the pane waits, so a `cat` asked of that Claude only queues.
+
 
    Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:
    - no permission prompt at session start;
