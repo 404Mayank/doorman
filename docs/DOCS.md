@@ -13,16 +13,45 @@
 ## Current state
 
 Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and the approval path through M2:
-- **M1:** listener, shim, askpass helper, broker and prompt pane.
-- **M2:**
-  - the masked password field;
+- **M1:** listener, shim, askpass helper, broker.
+- **M2, done 2026-10-30:**
+  - approval in Claude Code's question dialog;
+  - a masked password pane, opened only when sudo asks (D26);
   - remembering (D15);
-  - one retry (D29);
-  - the helper killing its sudo on failure (D29);
+  - one retry, and the helper killing its sudo on failure (D29);
+  - the password channel's holder check (D30);
   - the lockout check (`hooks/faillock.ts`);
   - `userConfig`.
 
-  Approve now runs the real sudo, and D21 arms itself (D28). M2's unit and plumbing tests pass, but its live check, which needs you to type the password, hasn't run yet. See build order step 3.
+  Approve runs the real sudo, and D21 arms itself (D28).
+
+M2 live checks passed (2026-10-30, Claude Code 2.1.312, a `--plugin-dir` session, the user typing the password):
+- **Approval dialog:**
+  - it took the keyboard;
+  - Approve ran sudo, and text under Other denied with "denied by user: <text>";
+  - on Android Remote Control it showed and was answered, its answer-by time matching the phone's clock.
+- **Password pane:**
+  - it took the cursor, and the field showed braille cells only;
+  - a typed password ran sudo;
+  - a remembered one needed only Approve;
+  - a wrong password brought the retry, with "2 wrong password(s) left";
+  - "press 1" opened it in a narrow terminal;
+  - the one-word guard held a message back.
+- **Timeouts and cancels:**
+  - an unanswered approval timed out to Claude, and a late answer only logged that the request had ended;
+  - an unanswered password pane closed, and sudo was killed (exit 137);
+  - a cancelled password prompt left no faillock row.
+- **NOPASSWD:** `systemctl start tailscaled` ran with no password.
+- **Permissions:** no permission prompt at session start.
+- **Thief:** a `cat` on the reply FIFO in another terminal was caught. The warning named its pid, the password wasn't sent, and the `cat` got only deny text.
+  - It also took the deny, which hung the Bash call until the helper's watchdog. The mod now kills the real sudo and the helper then, and the call ended at once on the rerun.
+  - The helper's watchdog subshell outlives that kill until its timer. It holds no stdio, so it's harmless.
+- **The canary** `doorman-canary-7Q`, typed as a wrong password, reached no file under `~/.claude/`, `/tmp/claude-1000/` or `$XDG_RUNTIME_DIR/doorman/`, apart from transcripts that quote it from these docs.
+- **faillock:** no unexpected rows. A success clears earlier failures (`pam_faillock.so authsucc`).
+
+Not yet seen live:
+- the "has ended" line on a leftover dialog;
+- the three fixes from the 2026-10-30 review (the run-held password, the late-answer notice, one-line commands in the question).
 
 M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use", when Approve still answered with a note and ran no sudo):
 - `sudo -V` passes;
@@ -43,7 +72,7 @@ Checks still to run against the real thing:
 - Matching a top shell to its Bash call works live for single calls (2026-10-28). Not yet seen: matching while several different Bash calls run in parallel. Identical commands in parallel are unmatched by design (D18).
 - How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
-- Whether a doorman pane or `$.ui.ask` appears and can be answered in Remote Control.
+- Remote Control (2026-10-30): `$.ui.ask` shows and can be answered there, and a doorman pane doesn't show.
 - Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
 - **Open: the same-user password race (D30's residual).** A thief that opens `/proc/<helper>/fd/4` in the milliseconds after the holder check can still read the password. Plan: have the mod tell Claude, through its system prompt (`prompt.compose`), never to read doorman's FIFOs or `/proc` fds. That reverses D12 (no system-prompt note), so decide it with D12.
 - Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane. A `touch` of a hooks file didn't visibly reload the module (2026-10-28), so test it with a real content change.
@@ -51,46 +80,8 @@ Checks still to run against the real thing:
 Build order:
 1. Done: scaffold; classifier; gate and call recorder.
 2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
-3. Built, live check pending: M2, password entry and holding (D26), remembering (D15), the retry limit and the helper's kill (D29), the lockout check, `userConfig`, and arming D21 (D28). Its live check runs in a `--plugin-dir` session, where you type the password:
-   After the approval redesign (D26, 2026-10-30), rerun these in the new flow, where approval is Claude Code's question dialog and the password pane opens only when sudo asks:
-   1. `sudo true`: the dialog asks, with Deny first. Check whether the cursor lands in the password field of the pane that follows, and whether that pane is docked or inline (spec § Prompts, Focus). Type the password: it runs, the field shows only braille cells, and Left plus Backspace mid-word deletes one letter (note where the cursor lands);
-   2. `sudo -k; sudo true` inside the remember window: the dialog says the password is remembered, and Approve alone runs it. "Approve, type password again" brings the pane back;
-   3. one deliberately wrong password: the retry prompt appears;
-   4. a NOPASSWD command (`sudo systemctl start tailscaled`): Approve in the dialog runs it, with no pane;
-   5. text typed under Other: it reaches Claude as the deny note;
-   6. Deny on the password pane: no faillock row (D29);
-   7. the dialog on Remote Control: approve from the phone. A sudo that then needs a password waits for the computer;
-   8. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
-   9. in a terminal under 110 columns, press 1 at the band: the pane opens, with the cursor in the field? Also send a one-word message while the pane waits: it's held back once;
-   10. a timeout, then Claude retrying the same command: do the dialogs stack, and does the request number tell them apart?
-   11. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
-
-   Done live in the new flow (2026-10-30, Claude Code 2.1.312):
-   - the approval dialog on Android Remote Control: Approve ran `sudo true`, and text under Other denied with "denied by user: <text>";
-   - the answer-by time matched the phone's local clock;
-   - the terminal's password pane took the cursor and showed braille cells;
-   - the decluttered pane, the wrong-password retry, "press 1" and the one-word guard worked;
-   - an unanswered approval timed out to Claude as "approval timed out", but its dialog stayed up, and a late answer only logged that the request had ended. The "has ended" line was added after this;
-   - an unanswered password pane closed on timeout, and sudo was killed (exit 137).
-
-   - the thief, a `cat` in another terminal, was caught. The warning named its pid, the password wasn't sent, and the `cat` got only deny text. No faillock row. But the `cat` also took the deny, so the Bash call hung until the helper's watchdog. The mod now kills the real sudo and the helper in that case. A thief can't run from the Claude whose Bash call waits: its turn is blocked, so a request to run `cat` only queues.
-
-
-   Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:
-   - no permission prompt at session start;
-   - the pane opens focused, and hides the field behind the ctrl+x Tab line when it loses focus;
-   - a typed password ran sudo, and the NOPASSWD `systemctl start tailscaled` ran;
-   - each later sudo still got its one-press prompt, and a remembered password needed no typing;
-   - Deny, with a note or without, reached Claude;
-   - the timeout fired;
-   - the field shows braille cells only;
-   - a password prompt shows Asked by and a denied one left no faillock row;
-   - a wrong password brought the retry prompt with "2 wrong password(s) left", and the right one then ran sudo.
-
-   The failed try was in the sudo log, but the success after it cleared faillock's rows (`pam_faillock.so authsucc`). The wrong password was the canary `doorman-canary-7Q`, and afterwards no file under `~/.claude/`, `/tmp/claude-1000/` or `$XDG_RUNTIME_DIR/doorman/` held it, except this work's own transcripts, which quote it.
-
-   Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
-4. Then: cross-session remembering in the keyring (D16).
+3. Done: M2, live-checked 2026-10-30 (§ Current state).
+4. Next: cross-session remembering in the keyring (D16).
 
 Later:
 - **`allowSubagents`, as the user proposed 2026-10-30:** a subagent's sudo, background ones included, is asked in the main session's approval dialog instead of being denied (D5).
