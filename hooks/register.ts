@@ -221,6 +221,9 @@ export const register: Register = (on, options) => {
       open: async () => {
         const opened = await $.ui.open(PANE_OPTIONS)
         await update($, placedState, () => opened.isPlaced)
+        // autoFocus acts only when the pane takes the keyboard; a pane already holding
+        // it keeps its ring where it was (Deny, say), so put it on the password field.
+        void $.ui.focus({ requestId: PANE, key: 'password' }).catch(() => undefined)
         return opened.isPlaced
       },
       close: async () => {

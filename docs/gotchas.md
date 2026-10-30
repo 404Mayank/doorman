@@ -82,6 +82,9 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
 - A `Text` line wider than the pane is clipped, not wrapped (seen live 2026-10-30).
 - `autoFocus` places the focus ring only when the pane takes the keyboard. When the next prompt replaces the tree in a pane that's already focused, the ring stays where it was, such as on Deny (seen live 2026-10-30).
+- **Only a `Pane` and the band hold a focus ring** (`UiFocusComponent`). A `ui.render` tree for `AskUserQuestion` must keep the engine's dialog node, with nothing below it. So the native question dialog can't host a masked field, and its "Other" box is plain text (from the types, 2026-10-30).
+- **Where a pane is seated is the surface's choice:** docked beside the transcript in fullscreen from 110 columns, otherwise inline above the prompt. `rows` sizes the inline block, `holdToasts` and `closeOnEscape` make it act as a dialog, and a mod can't force inline.
+- The test kit raises no `ui.focus` for `$.ui.focus` while no mounted pane holds the keyboard, so a focus move can only be checked live.
 - An `Input`'s `label` is drawn with `: ` after it, so a label ending in `:` shows twice (seen live 2026-10-30, Claude Code 2.1.312).
 - `InputProps` has no mask prop. A masked field has to draw its own mask and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
