@@ -37,7 +37,8 @@ const stubEngine = (on: Parameters<TestBody>[1], request: string, cmdline: (root
     if (e.argv[0] === 'id') return ran('zyrus\n')
     if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'rm') return ran('')
-    if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? '')
+    // By default only the helper, whose pid names its FIFO.
+    if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? `${/r\.(\d+)\./.exec(e.argv[1] ?? '')?.[1]}\n`)
     world.replies.push({ fifo: e.argv[1] ?? '', text: e.init?.stdin ?? '' })
     return ran('')
   })
@@ -175,7 +176,8 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
     if (e.argv[0] === 'id') return ran('zyrus\n')
     if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'rm') return ran('')
-    if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? '')
+    // By default only the helper, whose pid names its FIFO.
+    if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? `${/r\.(\d+)\./.exec(e.argv[1] ?? '')?.[1]}\n`)
     const fifo = e.argv[1] ?? ''
     const text = e.init?.stdin ?? ''
     world.replies.push({ fifo, text, ...(e.argv[2] === undefined ? {} : { via: e.argv[2] }) })
@@ -341,4 +343,16 @@ test('the helper and its watchdog holding the FIFO is fine', async ($, on) => {
   expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
   // Written through the helper's fd, once the FIFO's path is gone.
   expect(world.replies.find(one => one.text === 'ok\npw\n')?.via).toBe('50')
+})
+
+test('a holder scan that misses the helper counts as failed', async ($, on) => {
+  const world = flowWorld({ holders: '' })
+  stubFlow(on, world, ['approve 10 r.10.7', 'wait', 'password 50 r.50.7'])
+  on('ui.log', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.input({ key: 'password', text: 'pw', kind: 'submit' })
+  await ui.unmount()
+  await settle($)
+  expect(replyTo(world, 50)[0]).toContain('the check for other readers failed')
 })

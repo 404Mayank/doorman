@@ -51,10 +51,13 @@ let shownPromptId: number | undefined
 // Claude's Bash runs as the user and could otherwise read it (docs/spec.md § Request protocol).
 const otherHolder = async (fifo: string, helper: number): Promise<string | undefined> => {
   if (io === undefined || context === undefined) return 'doorman is not running'
-  await io.run(['rm', '-f', fifo]).catch(() => undefined)
+  const removed = await io.run(['rm', '-f', fifo]).catch(() => undefined)
+  if (removed?.exitCode !== 0) return "its path couldn't be removed"
   const scan = await io.run([`${context.root}/bin/doorman-holders`, fifo], { timeoutMs: 5000 }).catch(() => undefined)
-  if (scan?.exitCode !== 0) return 'the check for other readers failed'
-  for (const pid of scan.stdout.split('\n').filter(line => line !== '').map(Number)) {
+  const holders = (scan?.stdout ?? '').split('\n').filter(line => line !== '').map(Number)
+  // The helper always holds its FIFO, so a scan that misses it didn't work (no GNU find, say).
+  if (!holders.includes(helper)) return 'the check for other readers failed'
+  for (const pid of holders) {
     if (pid === helper || (await parentOf(pid, io.read)) === helper) continue
     return `pid ${pid} (${(await cmdlineOf(pid))?.join(' ').slice(0, 80) ?? 'gone'})`
   }

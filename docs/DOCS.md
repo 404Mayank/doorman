@@ -58,7 +58,8 @@ Build order:
    4. a NOPASSWD command (`sudo systemctl start tailscaled`) with the field empty: it runs with no password prompt;
    5. text in the composer: the pane opens unfocused, with the field hidden and the ctrl+x Tab line shown;
    6. a command that needs a password, approved with the field empty, then Deny on the password prompt that follows: no faillock row (D26, D29);
-   7. at session start, note any permission prompt for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id` or `faillock`. A refused read falls back to defaults without saying so.
+   7. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
+   8. a thief: approve `sudo true` with the field empty. When the password prompt opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
 
    Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).

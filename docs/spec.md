@@ -55,7 +55,7 @@ Residual risks:
 | Request | One line on `req`: `approve <pid> r.<id>` (shim) or `password <pid> r.<id>` (askpass helper). Under PIPE_BUF, so writes are atomic; writers open `req` read-write, so they never block. Nothing else is in a request |
 | Requester | `bin/doorman-lib.sh`: creates its reply FIFO and holds it open on fd 4, writes the line, waits for the reply. Its watchdog (`DOORMAN_WAIT`) answers "no answer" itself, and keeps none of the caller's stdio, so the Bash call can end |
 | Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` with a short timeout (`send` in `hooks/register.ts`). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
-| Password reply (D30) | Before an `ok`, the mod removes the FIFO's path, so nothing new can open it by name. `bin/doorman-holders` then lists every process holding it, and anything but the helper and its children (the watchdog) means a deny instead, with a warning. The password is written through `/proc/<helper>/fd/4`, once that still resolves to `<fifo> (deleted)`. `otherHolder` and `send` in `hooks/register.ts` do this |
+| Password reply (D30) | Before an `ok`, the mod removes the FIFO's path, so nothing new can open it by name. `bin/doorman-holders` then lists every process holding it, and anything but the helper and its children (the watchdog) means a deny instead, with a warning. So does a scan that doesn't list the helper itself, or a path that couldn't be removed. The password is written through `/proc/<helper>/fd/4`, once that still resolves to `<fifo> (deleted)`. `otherHolder` and `send` in `hooks/register.ts` do this |
 | Helper failure | `bin/doorman-askpass` kills its real sudo after printing the note, so the failure costs no faillock strike (§ Password) |
 | Listener down | The requester checks `req` and the pidfile (`kill -0`) and denies at once: "doorman isn't running". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
 
@@ -73,7 +73,7 @@ The mod trusts nothing a request says about itself: Claude's Bash runs as the us
   - that pid has an approved exec plan (exec keeps the shim's pid), and its cmdline after the program is exactly `-A -k` plus the kept arguments.
 
   Anything else is denied.
-- **Residual:** another process running as the user, Claude's Bash included, can still race for the password. It would have to open `/proc/<helper>/fd/4` after the holder check and before the helper reads, a window of milliseconds (D30). A thief already waiting on the FIFO is caught: in a replay it was found 3 of 3 times, against 5 of 5 thefts before D30 (2026-10-30).
+- **Residual:** another process running as the user, Claude's Bash included, can still race for the password. It would have to open `/proc/<helper>/fd/4` after the holder check and before the helper reads, a window of milliseconds (D30). The password also crosses `doorman-reply`'s stdin, which `/proc/<pid>/fd/0` can reopen for as long. A thief already waiting on the FIFO is caught: in a replay it was found 3 of 3 times, against 5 of 5 thefts before D30 (2026-10-30).
 
 ## Classifier
 
