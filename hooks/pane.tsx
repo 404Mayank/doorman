@@ -112,7 +112,7 @@ export const registerUi = (on: On, actions: Actions) => {
         )}
         {prompt.sudos.length > 1 && <Text dimColor>Approving covers: {prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}</Text>}
         {isPasswordPrompt && prompt.sudoPid !== undefined && (
-          <Text dimColor>Asked by: the real sudo, running as root (pid {prompt.sudoPid}), for the command you approved</Text>
+          <Text dimColor>Asked by: the real sudo, as root (pid {prompt.sudoPid})</Text>
         )}
         {prompt.lockedUntil !== undefined && (
           <Text bold>

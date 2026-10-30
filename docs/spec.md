@@ -172,7 +172,7 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
   - "Claude ran: …", the matched Bash command, or "Couldn't match this to a Bash command";
   - "Approving covers: …" when the command has more than one sudo;
   - the seconds left, and how many requests wait behind this one;
-  - on a password prompt: "sudo asked for your password", "Wrong password" on a retry, and "Asked by: the real sudo, running as root (pid N)" (D9);
+  - on a password prompt: "sudo asked for your password", "Wrong password" on a retry, and "Asked by: the real sudo, as root (pid N)" (D9);
   - the faillock state: locked (no password field then), or the wrong passwords left once some are used;
   - "Your password is remembered" while one is held (D15).
 - **Takes:**
