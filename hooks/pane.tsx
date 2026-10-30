@@ -18,7 +18,9 @@ export type Actions = {
   forget: () => Promise<void>
 }
 
-export const PANE_OPTIONS = { id: PANE, title: 'doorman: sudo', focus: true } as const
+// Opened as a dialog: toasts wait while it shows, and seated inline above the prompt it
+// takes about its content's height. Docked (fullscreen from 110 columns) the surface ignores rows.
+export const PANE_OPTIONS = { id: PANE, title: 'doorman: sudo', focus: true, holdToasts: true, rows: 10 } as const
 
 const quote = (word: string) => (/^[A-Za-z0-9_.\/:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`)
 export const shellText = (words: readonly string[]) => words.map(quote).join(' ')
