@@ -49,9 +49,9 @@ M2 live checks passed (2026-10-30, Claude Code 2.1.312, a `--plugin-dir` session
 - **The canary** `doorman-canary-7Q`, typed as a wrong password, reached no file under `~/.claude/`, `/tmp/claude-1000/` or `$XDG_RUNTIME_DIR/doorman/`, apart from transcripts that quote it from these docs.
 - **faillock:** no unexpected rows. A success clears earlier failures (`pam_faillock.so authsucc`).
 
-Not yet seen live:
-- the "has ended" line on a leftover dialog;
-- the three fixes from the 2026-10-30 review (the run-held password, the late-answer notice, one-line commands in the question).
+- **Review fixes (user, 2026-10-30):** the run-held password, the late-answer notice and one-line commands in the question work live.
+
+Not yet seen live: the "has ended" line on a leftover dialog.
 
 M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use", when Approve still answered with a note and ran no sudo):
 - `sudo -V` passes;
