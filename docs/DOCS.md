@@ -65,11 +65,16 @@ Build order:
    - no permission prompt at session start;
    - the pane opens focused, and hides the field behind the ctrl+x Tab line when it loses focus;
    - a typed password ran sudo, and the NOPASSWD `systemctl start tailscaled` ran;
-   - each later sudo still got its one-press prompt;
+   - each later sudo still got its one-press prompt, and a remembered password needed no typing;
+   - Deny, with a note or without, reached Claude;
    - the timeout fired;
-   - no faillock rows.
+   - the field shows braille cells only;
+   - a password prompt shows Asked by and a denied one left no faillock row;
+   - a wrong password brought the retry prompt with "2 wrong password(s) left", and the right one then ran sudo.
 
-   Still to run: steps 1 (cells and cursor), 2, 3, 6 and 8.
+   The failed try was in the sudo log, but the success after it cleared faillock's rows (`pam_faillock.so authsucc`).
+
+   Still to run: the cursor after a mid-word Backspace, and step 8 (the thief).
 
    Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).
