@@ -61,6 +61,16 @@ Build order:
    7. note any permission prompt, at session start or when a password is sent, for reading `/etc/security/faillock.conf` or `ptrace_scope`, or for running `id`, `faillock`, `rm -f <fifo>` or `bin/doorman-holders`. A refused read falls back to defaults without saying so;
    8. a thief: approve `sudo true` with the field empty. When the password prompt opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
 
+   Done live so far (2026-10-30, Claude Code 2.1.312):
+   - no permission prompt at session start;
+   - the pane opens focused, and hides the field behind the ctrl+x Tab line when it loses focus;
+   - a typed password ran sudo, and the NOPASSWD `systemctl start tailscaled` ran;
+   - each later sudo still got its one-press prompt;
+   - the timeout fired;
+   - no faillock rows.
+
+   Still to run: steps 1 (cells and cursor), 2, 3, 6 and 8.
+
    Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).
 
