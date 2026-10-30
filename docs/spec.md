@@ -31,6 +31,8 @@ Residual risks:
 | Shim | `bin/sudo`, plan in `hooks/shim-plan.ts` | First on Claude's `PATH`: gets approval before the real sudo runs |
 | askpass helper | `bin/doorman-askpass` | Gets the password from the mod for an approved, verified sudo |
 | Listener | `bin/doorman-listen` | Owns the request FIFO and prints each request for the mod |
+| Reply writer, holder scan | `bin/doorman-reply`, `bin/doorman-holders` | Write a reply into a requester's FIFO; list who holds a FIFO before a password goes out (D30) |
+| Lockout check | `hooks/faillock.ts` | pam_faillock's lock state from `faillock.conf` and `faillock --user` |
 | Broker | `hooks/broker.ts` | Pure state: per-run decisions, plans, queue, timeouts |
 | Prompts | `hooks/pane.tsx`, `askApproval` in `hooks/register.ts` | The approval question in Claude Code's dialog; the password pane and band |
 
@@ -44,9 +46,15 @@ Residual risks:
    - `DOORMAN_WAIT`, the requester's watchdog in seconds: the prompt timeout plus a margin, so the prompt's own timeout answers first.
 
    `SUDO_ASKPASS` is not set globally. Only the shim sets it, for the sudo it execs. A sudo that skips the shim then fails as it would anyway ("a terminal is required"), before PAM, instead of costing a faillock strike.
-3. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
-4. Ticks once a second while requests wait, for timeouts and the countdown.
-5. Adds no system-prompt note (D12).
+3. Reads, once:
+   - the user (`id -un`), for `faillock --user`;
+   - the local zone (`date +%z`), for the approval question's answer-by time;
+   - `/etc/security/faillock.conf`;
+   - `/proc/sys/kernel/yama/ptrace_scope`, where 0 or a missing file turns remembering off (D15).
+4. Clears a prompt left in `$.state` by the module before a reload, and closes the pane.
+5. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
+6. Ticks once a second while requests wait, a password is remembered, or approved plans exist. Each tick handles timeouts and the countdown, forgets an expired password, and drops plans whose process has gone (`onGone`).
+7. Adds no system-prompt note (D12).
 
 ## Request protocol
 

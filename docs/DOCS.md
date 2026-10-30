@@ -104,7 +104,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | Change the lockout check | spec.md § Password, gotchas.md § pam_faillock | `hooks/faillock.ts`, `tests/faillock.test.ts` |
 | Change the approval dialog, the password pane or the band | spec.md § Prompts | `hooks/pane.tsx` (`approveQuestion`, `askOptions`), `askApproval` in `hooks/register.ts`, `types/index.d.ts` |
 | Add or wire a hook | spec.md § Pieces | `hooks/register.ts` |
-| Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `tsc` through a scratch tsconfig until the mod has loaded once |
+| Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `npx -y -p typescript tsc -p .`, which needs `.claude-plugin/types/`, laid once the mod has loaded (before that, a scratch tsconfig) |
 
 ## Key code
 
@@ -112,12 +112,12 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 |:---|:---|:---|
 | `classify` | `hooks/classify.ts` | Strict recognizer: privilege commands found, `isSudoOnly` |
 | `decideBefore`, `decideAfter` | `hooks/gate.ts` | The gate's pure decisions |
-| `register` | `hooks/register.ts` | Wires everything: options, env, the listener, request verification, the lockout check, the gate, the recorder, the pane actions |
+| `register` | `hooks/register.ts` | Wires everything: options, env, the listener, request verification, the lockout check, the gate, the recorder, the approval dialog (`askApproval`), the password channel check (`otherHolder`, `stopAsker`), the one-word guard, the pane actions |
 | `planShim` | `hooks/shim-plan.ts` | What the shim does with sudo's arguments |
 | `parseSudoArgs` | `hooks/sudo-options.ts` | sudo's option parser, shared by the classifier and the shim plan |
 | `topShell`, `isRealSudo` | `hooks/procs.ts` | `/proc` readers over an injected `read` |
 | `evalText`, `matchRun` | `hooks/runs.ts` | Bash call matching from the top shell's cmdline |
-| broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`) | `hooks/broker.ts` | The approval state machine |
+| broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`, `onGone`, `onForget`, `isHeld`) | `hooks/broker.ts` | The approval state machine, and the remembered password |
 | `parseFaillockConf`, `parseFaillock`, `lockState` | `hooks/faillock.ts` | pam_faillock's lock state from its config and `faillock --user` output |
 | `registerUi`, `approveQuestion` | `hooks/pane.tsx` | The password pane and the band; the approval question's text |
 | shim, helper, listener, reply, holder scan | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-holders`, `bin/doorman-lib.sh` | POSIX sh relays |
@@ -128,7 +128,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 |:---|:---|:---|
 | [AGENTS.md](../AGENTS.md) | Auto-loaded entry file | Entry point, guardrails |
 | [DOCS.md](./DOCS.md) | This hub | Discoverability, current state, build order, open checks |
-| [spec.md](./spec.md) | Behavior spec | Security model, classifier, gate, request protocol, verification, shim, approval, password, pane, options |
+| [spec.md](./spec.md) | Behavior spec | Security model, classifier, gate, request protocol, verification, shim, approval, password, prompts, options |
 | [decisions.md](./decisions.md) | Decision record | Agreed and replaced decisions, rejected options |
 | [gotchas.md](./gotchas.md) | Verified facts | sudo/askpass behavior, machine facts, mod-API limits |
 | [conventions.md](./conventions.md) | Working rules | Use of cc-askpass, verifying against the Claude Code docs |

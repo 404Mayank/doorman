@@ -1,6 +1,6 @@
 // The doorman prompts. Approval is a question in Claude Code's own dialog (`approveQuestion`,
 // asked by hooks/register.ts). A password sudo asks for is typed in a pane, with a band above
-// the prompt while the pane can't be seated. See docs/spec.md § Prompt pane. Draws from
+// the prompt while the pane can't be seated. See docs/spec.md § Prompts. Draws from
 // $.state, never the password.
 
 import { atom, read, update } from 'claude-code'
