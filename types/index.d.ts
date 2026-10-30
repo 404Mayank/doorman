@@ -17,8 +17,8 @@ export type PromptView = {
   isPasswordHeld: boolean
   /** For a password prompt: the real sudo asking, verified through /proc. */
   sudoPid?: number
-  /** pam_faillock locks the account until then (Infinity: until a reset). */
-  lockedUntil?: number
+  /** pam_faillock locks the account until then, or until `faillock --reset` is run. */
+  lockedUntil?: number | 'reset'
   /** Wrong passwords left before pam_faillock locks, once some are used. */
   triesLeft?: number
 }

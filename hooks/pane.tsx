@@ -25,14 +25,26 @@ export const shellText = (words: readonly string[]) => words.map(quote).join(' '
 const secondsLeft = (prompt: PromptView, now: number) => Math.max(0, Math.ceil((prompt.expiresAt - now) / 1000))
 const minutesLeft = (until: number, now: number) => Math.max(1, Math.ceil((until - now) / 60_000))
 
-// InputProps has no mask, so the field is drawn as bullets and the real text rebuilt
-// from each change: leading bullets keep that many typed characters, and what follows
-// them is new typing. Anything else (an edit in the middle) is undefined: start over.
-const MASK = '•'
+// InputProps has no mask, so the field is drawn masked and the real text rebuilt from
+// each change. Each position gets its own braille cell (U+2801 onward), so the cells an
+// edit leaves say which characters it kept, wherever the cursor was: a delete or an
+// insert anywhere works as in a plain field. Cells out of order are undefined: start over.
+const MASK_BASE = 0x2801
+const MASK_SIZE = 255
+export const maskOf = (length: number) => Array.from({ length: Math.min(length, MASK_SIZE) }, (_, index) => String.fromCodePoint(MASK_BASE + index)).join('')
 export const unmask = (real: string, value: string): string | undefined => {
-  const kept = value.length - value.replace(/^•+/, '').length
-  const rest = value.slice(kept)
-  return rest.includes(MASK) || kept > real.length ? undefined : real.slice(0, kept) + rest
+  const chars = Array.from(real)
+  let text = ''
+  let last = -1
+  for (const char of value) {
+    const index = (char.codePointAt(0) ?? 0) - MASK_BASE
+    if (index < 0 || index >= MASK_SIZE) text += char
+    else if (index > last && index < chars.length) {
+      text += chars[index]
+      last = index
+    } else return undefined
+  }
+  return Array.from(text).length > MASK_SIZE ? undefined : text
 }
 
 // The password being typed, per prompt. Only here: never in $.state.
@@ -51,8 +63,8 @@ export const registerUi = (on: On, actions: Actions) => {
 
   const approve = (prompt: PromptView) => {
     const password = typed.get(prompt.id) || undefined
-    // A password prompt needs one: an empty Enter there would only cancel sudo.
-    if (prompt.kind === 'password' && password === undefined) return Promise.resolve()
+    // A password prompt needs one, typed or remembered: an empty Enter would only cancel sudo.
+    if (prompt.kind === 'password' && password === undefined && (!prompt.isPasswordHeld || prompt.isRetry)) return Promise.resolve()
     forgetTyped()
     return actions.approve(prompt.id, password)
   }
@@ -73,7 +85,8 @@ export const registerUi = (on: On, actions: Actions) => {
     await read($, typedState)
 
     const isPasswordPrompt = prompt.kind === 'password'
-    const takesPassword = Input !== undefined && !prompt.isPasswordHeld && prompt.lockedUntil === undefined
+    // A retry needs a new password, even while an older one is remembered.
+    const takesPassword = Input !== undefined && (!prompt.isPasswordHeld || prompt.isRetry) && prompt.lockedUntil === undefined
     const canApprove = Input !== undefined || prompt.isPasswordHeld
     const onPassword = (value: string) => {
       const next = unmask(typed.get(prompt.id) ?? '', value)
@@ -103,7 +116,7 @@ export const registerUi = (on: On, actions: Actions) => {
         {prompt.lockedUntil !== undefined && (
           <Text bold>
             Your account is locked by pam_faillock{' '}
-            {prompt.lockedUntil === Infinity ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}. Only a command
+            {prompt.lockedUntil === 'reset' ? 'until `faillock --reset` is run' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}. Only a command
             that needs no password can run.
           </Text>
         )}
@@ -117,7 +130,7 @@ export const registerUi = (on: On, actions: Actions) => {
             key="password"
             autoFocus
             label="sudo password (only your password goes here; Enter approves): "
-            value={MASK.repeat((typed.get(prompt.id) ?? '').length)}
+            value={maskOf(Array.from(typed.get(prompt.id) ?? '').length)}
             onInput={onPassword}
             onSubmit={(value: string) => {
               onPassword(value)
@@ -125,12 +138,12 @@ export const registerUi = (on: On, actions: Actions) => {
             }}
           />
         )}
-        {takesPassword && e.props.isFocused && cleared.has(prompt.id) && <Text dimColor>The field was edited mid-way, so it was cleared: type the password again.</Text>}
+        {takesPassword && e.props.isFocused && cleared.has(prompt.id) && <Text dimColor>doorman lost track of that edit, so the field was cleared: type the password again.</Text>}
         {takesPassword && e.props.isFocused && !isPasswordPrompt && <Text dimColor>Leave it empty if this command needs no password.</Text>}
         {Input !== undefined && (
           <Input
             key="reason"
-            label="Deny reason (optional, Enter denies): "
+            label="Deny reason, sent to Claude (never your password; optional, Enter denies): "
             onInput={(value: string) => void notes.set(prompt.id, value)}
             onSubmit={(value: string) => void deny(prompt.id, value)}
           />

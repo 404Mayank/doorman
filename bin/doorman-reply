@@ -1,7 +1,13 @@
 #!/bin/sh
 # Writes its stdin to the reply FIFO named in $1. Opened read-write, so it never
 # blocks when the requester has already gone; refuses anything but a FIFO, since
-# `<>` would create a regular file.
-[ -p "$1" ] || exit 1
-exec 3<>"$1" || exit 1
+# `<>` would create a regular file. With a pid in $2 the FIFO's path is already
+# removed: it writes through that requester's fd 4, once that is still the FIFO.
+target=$1
+if [ -n "${2:-}" ]; then
+  target=/proc/$2/fd/4
+  [ "$(readlink "$target" 2>/dev/null)" = "$1 (deleted)" ] || exit 1
+fi
+[ -p "$target" ] || exit 1
+exec 3<>"$target" || exit 1
 cat >&3

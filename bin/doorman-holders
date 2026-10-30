@@ -1,0 +1,5 @@
+#!/bin/sh
+# Prints the pid of each process holding the FIFO $1 open, with its path removed or
+# not. The mod checks this before it sends a password (docs/spec.md § Request protocol).
+find /proc/[0-9]*/fd -maxdepth 1 \( -lname "$1" -o -lname "$1 (deleted)" \) 2>/dev/null |
+  sed 's|^/proc/\([0-9]*\)/.*|\1|' | sort -u

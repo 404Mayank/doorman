@@ -151,6 +151,31 @@ run_cases() {
   [ "$(cat "$tmp/o")" = survived ] && [ "$(cat "$tmp/e")" = 'doorman: no' ]
   check 'a deny kills no parent but a real sudo' $?
 
+  # A password goes through the helper's fd 4 once the FIFO's path is removed, and
+  # the holder scan names the helper and its watchdog only.
+  $SH "$bin/doorman-askpass" 'prompt' >"$tmp/o" 2>&1 &
+  helper=$!
+  IFS= read -r request <&5
+  set -- $request
+  fifo=$DOORMAN_DIR/$3
+  rm -f "$fifo"
+  holders=$($SH "$bin/doorman-holders" "$fifo")
+  [ -n "$holders" ] && for pid in $holders; do
+    [ "$pid" = "$helper" ] || [ "$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status")" = "$helper" ] || false
+  done
+  check 'the holder scan finds only the helper and its watchdog' $?
+  printf 'ok\nsecret\n' | $SH "$bin/doorman-reply" "$fifo" "$helper"
+  wait "$helper"
+  [ "$(cat "$tmp/o")" = secret ]
+  check 'a reply through the helper'"'"'s fd reaches it after the path is removed' $?
+  ( exec 4<>/dev/null; sleep 2 ) &
+  other=$!
+  printf 'ok\nsecret\n' | $SH "$bin/doorman-reply" "$fifo" "$other"
+  status=$?
+  kill "$other" 2>/dev/null
+  [ $status -ne 0 ]
+  check 'a reply refuses a pid whose fd 4 is not that FIFO' $?
+
   # The watchdog answers when nothing does.
   start=$(date +%s)
   DOORMAN_WAIT=1 $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e"

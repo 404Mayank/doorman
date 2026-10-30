@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { unmask } from '../hooks/pane'
+import { maskOf, unmask } from '../hooks/pane'
 
 // The engine beneath doorman, stood in for: env, processes, /proc and the pane.
 const PANE = {
@@ -16,7 +16,7 @@ const DIR = '/run/user/1000/doorman/100'
 const wrapper = (command: string) =>
   `/usr/bin/zsh\0-c\0source /s.sh 2>/dev/null || true && eval '${command.replaceAll("'", `'"'"'`)}' < /dev/null && pwd -P >| /tmp/claude-x-cwd\0`
 
-type World = { replies: { fifo: string; text: string }[]; root: string; faillock?: string; ptraceScope?: string }
+type World = { replies: { fifo: string; text: string; via?: string }[]; root: string; faillock?: string; ptraceScope?: string; holders?: string }
 
 const FAILLOCK_HEADER = 'zyrus:\nWhen                Type  Source                                           Valid\n'
 const ran = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
@@ -36,6 +36,8 @@ const stubEngine = (on: Parameters<TestBody>[1], request: string, cmdline: (root
     if (e.argv[0] === 'sh') return ran('100\n')
     if (e.argv[0] === 'id') return ran('zyrus\n')
     if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
+    if (e.argv[0] === 'rm') return ran('')
+    if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? '')
     world.replies.push({ fifo: e.argv[1] ?? '', text: e.init?.stdin ?? '' })
     return ran('')
   })
@@ -99,12 +101,21 @@ test('a password request with nothing approved is refused', async ($, on) => {
 })
 
 describe('the masked password field', () => {
-  test('bullets keep what was typed, new text is added, and an edit mid-way starts over', () => {
+  // The cells for positions 0..n, and a field value built from some of them plus typing.
+  const cells = Array.from(maskOf(8))
+  const field = (...parts: (number | string)[]) => parts.map(part => (typeof part === 'number' ? cells[part] : part)).join('')
+  test('each cell keeps its own character, wherever an edit happens', () => {
     expect(unmask('', 'a')).toBe('a')
-    expect(unmask('a', '•bc')).toBe('abc')
-    expect(unmask('abc', '••')).toBe('ab')
+    expect(unmask('a', field(0, 'bc'))).toBe('abc')
+    // Backspace at the end, and a delete in the middle (hunter2, Left twice, Backspace).
+    expect(unmask('abc', field(0, 1))).toBe('ab')
+    expect(unmask('hunter2', field(0, 1, 2, 3, 5, 6))).toBe('huntr2')
+    expect(unmask('abc', field(0, 'x', 1, 2))).toBe('axbc')
     expect(unmask('abc', '')).toBe('')
-    expect(unmask('abc', '•x••')).toBeUndefined()
+  })
+  test('cells out of order or past the text start over', () => {
+    expect(unmask('abc', field(1, 0))).toBeUndefined()
+    expect(unmask('ab', field(0, 1, 2))).toBeUndefined()
   })
 
   const shown = async (on: Parameters<TestBody>[1], $: Parameters<TestBody>[0], world: World) => {
@@ -117,8 +128,8 @@ describe('the masked password field', () => {
     for (const surface of ['terminal', 'desktop'] as const) {
       const ui = await $.ui.mount({ ...PANE, surface })
       await ui.input({ key: 'password', text: 's', kind: 'change' })
-      await ui.input({ key: 'password', text: '•e', kind: 'change' })
-      expect((await ui.find({ type: 'Input', key: 'password' }))?.props.value).toBe('••')
+      await ui.input({ key: 'password', text: `${maskOf(1)}e`, kind: 'change' })
+      expect((await ui.find({ type: 'Input', key: 'password' }))?.props.value).toBe(maskOf(2))
       await ui.unmount()
     }
   })
@@ -163,9 +174,11 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
     if (e.argv[0] === 'sh') return ran('100\n')
     if (e.argv[0] === 'id') return ran('zyrus\n')
     if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
+    if (e.argv[0] === 'rm') return ran('')
+    if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? '')
     const fifo = e.argv[1] ?? ''
     const text = e.init?.stdin ?? ''
-    world.replies.push({ fifo, text })
+    world.replies.push({ fifo, text, ...(e.argv[2] === undefined ? {} : { via: e.argv[2] }) })
     if (text.startsWith('exec')) world.execed.add(Number(/r\.(\d+)\./.exec(fifo)?.[1]))
     world.wake?.()
     return ran('')
@@ -193,6 +206,9 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
       files[`/proc/${pid + 40}/cmdline`] = `/bin/sh\0${world.root}/bin/doorman-askpass\0[sudo] password: \0`
       files[`/proc/${pid + 40}/status`] = `Name:\tsh\nPPid:\t${pid}\nUid:\t1000\t1000\t1000\t1000\n`
     }
+    files['/proc/77/status'] = 'Name:\tcat\nPPid:\t8\nUid:\t1000\t1000\t1000\t1000\n'
+    files['/proc/77/cmdline'] = 'cat\0/run/user/1000/doorman/100/r.50.7\0'
+    files['/proc/90/status'] = 'Name:\tsh\nPPid:\t50\nUid:\t1000\t1000\t1000\t1000\n'
     const text = files[e.path]
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
@@ -219,7 +235,7 @@ describe('a sudo that needs a password', () => {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await ui.input({ key: 'password', text: 'p', kind: 'change' })
-    await ui.input({ key: 'password', text: '•w', kind: 'submit' })
+    await ui.input({ key: 'password', text: `${maskOf(1)}w`, kind: 'submit' })
     await ui.unmount()
     await settle($)
     expect(replyTo(world, 10)).toEqual(['exec\n'])
@@ -298,4 +314,31 @@ test('an empty Enter at a password prompt keeps it open', async ($, on) => {
   await ui.input({ key: 'password', text: 'pw', kind: 'submit' })
   await ui.unmount()
   expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
+})
+
+test('a password is not sent while another process holds its FIFO', async ($, on) => {
+  const world = flowWorld({ holders: '50\n77\n90\n' })
+  stubFlow(on, world, ['approve 10 r.10.7', 'wait', 'password 50 r.50.7'])
+  on('ui.log', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.input({ key: 'password', text: 'pw', kind: 'submit' })
+  await ui.unmount()
+  await settle($)
+  const [answer] = replyTo(world, 50)
+  expect(answer).toContain('another process held the password channel open (pid 77 (cat ')
+  expect(answer).not.toContain('pw\n')
+})
+
+test('the helper and its watchdog holding the FIFO is fine', async ($, on) => {
+  const world = flowWorld({ holders: '50\n90\n' })
+  stubFlow(on, world, ['approve 10 r.10.7', 'wait', 'password 50 r.50.7'])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.input({ key: 'password', text: 'pw', kind: 'submit' })
+  await ui.unmount()
+  await settle($)
+  expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
+  // Written through the helper's fd, once the FIFO's path is gone.
+  expect(world.replies.find(one => one.text === 'ok\npw\n')?.via).toBe('50')
 })

@@ -55,6 +55,7 @@ Residual risks:
 | Request | One line on `req`: `approve <pid> r.<id>` (shim) or `password <pid> r.<id>` (askpass helper). Under PIPE_BUF, so writes are atomic; writers open `req` read-write, so they never block. Nothing else is in a request |
 | Requester | `bin/doorman-lib.sh`: creates its reply FIFO and holds it open on fd 4, writes the line, waits for the reply. Its watchdog (`DOORMAN_WAIT`) answers "no answer" itself, and keeps none of the caller's stdio, so the Bash call can end |
 | Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` with a short timeout (`send` in `hooks/register.ts`). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
+| Password reply (D30) | Before an `ok`, the mod removes the FIFO's path, so nothing new can open it by name. `bin/doorman-holders` then lists every process holding it, and anything but the helper and its children (the watchdog) means a deny instead, with a warning. The password is written through `/proc/<helper>/fd/4`, once that still resolves to `<fifo> (deleted)`. `otherHolder` and `send` in `hooks/register.ts` do this |
 | Helper failure | `bin/doorman-askpass` kills its real sudo after printing the note, so the failure costs no faillock strike (§ Password) |
 | Listener down | The requester checks `req` and the pidfile (`kill -0`) and denies at once: "doorman isn't running". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
 
@@ -72,7 +73,7 @@ The mod trusts nothing a request says about itself: Claude's Bash runs as the us
   - that pid has an approved exec plan (exec keeps the shim's pid), and its cmdline after the program is exactly `-A -k` plus the kept arguments.
 
   Anything else is denied.
-- **Residual:** another process running as the user can open the same reply FIFO and race to read the answer.
+- **Residual:** another process running as the user, Claude's Bash included, can still race for the password. It would have to open `/proc/<helper>/fd/4` after the holder check and before the helper reads, a window of milliseconds (D30). A thief already waiting on the FIFO is caught: in a replay it was found 3 of 3 times, against 5 of 5 thefts before D30 (2026-10-30).
 
 ## Classifier
 
@@ -158,7 +159,9 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 
 **Residuals:**
 - A run with two sudos can still reach 3 strikes: each sudo pid gets one retry. The "wrong passwords left" line warns before the last one.
-- A password containing `•` confuses the mask (`unmask` in `hooks/pane.tsx`), so sudo gets a wrong password and asks again.
+- A password containing a braille character (U+2801 to U+28FF) confuses the mask (`unmask` in `hooks/pane.tsx`), so sudo gets a wrong password and asks again.
+- A render that lands after newer keystrokes could redraw fewer cells, and the next change would then drop the characters in between **(unverified: depends on how the engine reconciles `value`)**.
+- The same-user race in § Verification's residual. An open item would tell Claude, through the mod's system prompt, never to touch doorman's FIFOs; that needs D12 revisited (DOCS.md, open checks).
 
 **Other plugins:** the password crosses `$.process.run`'s stdin and the pane's `ui.input`, and both are events another installed plugin can hook (gotchas § Mod API).
 
@@ -177,9 +180,9 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
   - a deny-reason `Input`, where Enter denies;
   - Approve and Deny buttons.
 - **Password field:**
-  - `InputProps` has no mask, so it's drawn as bullets and `unmask` rebuilds the real text from each change. Typing is assumed to happen at the end; an edit mid-way clears the field.
+  - `InputProps` has no mask, so each position is drawn as its own braille cell (`maskOf`, U+2801 onward). `unmask` maps the cells an edit leaves back to the characters they stand for, so Backspace, Delete and typing work anywhere in the field, as in a plain one. Cells out of order clear the field.
   - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.
-  - Enter in the field approves. On an approve prompt, an empty field approves with no password (a NOPASSWD command). On a password prompt, an empty Enter or Approve does nothing, since it could only cancel sudo.
+  - Enter in the field approves. On an approve prompt, an empty field approves with no password (a NOPASSWD command). On a password prompt, an empty Enter or Approve uses the remembered password if there is one, and otherwise does nothing, since it could only cancel sudo. A retry prompt always shows the field.
   - The field is drawn only while the pane has the keyboard (`isFocused`). Until then the pane says to press ctrl+x then Tab before typing, so a password never goes into Claude's composer.
 - **Queue:** one request at a time.
 - **Opening:** the pane opens and asks for focus. An unasked pane is seated only from 110 columns. Below that, a band above the prompt shows "doorman: sudo is waiting for you" with an "Open prompt" button. That's the person's own press, so it seats the pane at any width.

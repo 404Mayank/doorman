@@ -8,8 +8,8 @@ import { planShim } from './shim-plan'
 
 export type Run = { id: string; command: string; agentId?: string; found: Found[] }
 
-/** Text for one requester's reply FIFO. */
-export type Reply = { fifo: string; text: string }
+/** Text for one requester's reply FIFO. `pid` is set on a password: it's written through that helper's fd once nothing else holds the FIFO. */
+export type Reply = { fifo: string; text: string; pid?: number }
 
 export type Prompt = {
   id: number
@@ -40,10 +40,10 @@ export type Broker = {
   verdicts: Map<string, Verdict>
   /** Per approved shim pid (the pid sudo runs as after exec): the arguments it may run with. */
   plans: Map<number, { kept: string[]; run?: Run }>
-  /** Passwords held for an approved shim pid, until its run ends. */
+  /** Passwords held for an approved shim pid, until it's sent or its run ends. */
   passwords: Map<number, string>
-  /** Passwords sent per sudo pid; another request from it means the last was wrong. */
-  sent: Map<number, number>
+  /** What was last sent to each sudo pid, and how many times; another request from it means that was wrong. */
+  sent: Map<number, { count: number; password: string }>
   remembered?: { password: string; until: number }
   queue: Queued[]
   nextId: number
@@ -78,6 +78,19 @@ export const isHeld = (broker: Broker, now: number) => broker.remembered !== und
 
 const remember = (broker: Broker, password: string, now: number) => {
   if (broker.rememberMs > 0) broker.remembered = { password, until: now + broker.rememberMs }
+}
+
+const sendPassword = (broker: Broker, to: { pid: number; fifo: string; sudoPid: number }, password: string): Reply => {
+  broker.passwords.delete(to.sudoPid)
+  broker.sent.set(to.sudoPid, { count: (broker.sent.get(to.sudoPid)?.count ?? 0) + 1, password })
+  return { fifo: to.fifo, text: `ok\n${password}`, pid: to.pid }
+}
+
+// sudo rejected `wrong`, so no held copy of it is sent again: other sudos approved with it included.
+const forgetWrong = (broker: Broker, wrong: string) => {
+  for (const [pid, password] of broker.passwords) if (password === wrong) broker.passwords.delete(pid)
+  for (const [runId, verdict] of broker.verdicts) if (verdict.kind === 'approved' && verdict.password === wrong) broker.verdicts.set(runId, { kind: 'approved' })
+  if (broker.remembered?.password === wrong) broker.remembered = undefined
 }
 
 const keptArgs = (args: readonly string[], drop: readonly number[]) => args.filter((_, index) => !drop.includes(index))
@@ -124,13 +137,11 @@ export const onAnswer = (
   broker.queue.splice(index, 1)
 
   if (item.kind === 'password') {
-    if ('deny' in answer || answer.password === undefined) return [deny(item.fifo, deniedNote('deny' in answer ? answer.deny : ''))]
-    if (item.sudoPid !== undefined) {
-      broker.passwords.set(item.sudoPid, answer.password)
-      broker.sent.set(item.sudoPid, (broker.sent.get(item.sudoPid) ?? 0) + 1)
-    }
-    remember(broker, answer.password, now)
-    return [{ fifo: item.fifo, text: `ok\n${answer.password}` }]
+    if ('deny' in answer) return [deny(item.fifo, deniedNote(answer.deny))]
+    const password = answer.password ?? (isHeld(broker, now) ? broker.remembered?.password : undefined)
+    if (password === undefined || item.sudoPid === undefined) return [deny(item.fifo, deniedNote(''))]
+    if (answer.password !== undefined) remember(broker, answer.password, now)
+    return [sendPassword(broker, { pid: item.pid, fifo: item.fifo, sudoPid: item.sudoPid }, password)]
   }
 
   if ('deny' in answer) {
@@ -168,24 +179,16 @@ export const onPassword = (
   const isPlanned = plan !== undefined && expected !== undefined && expected.length === sudoArgs.length && expected.every((word, index) => word === sudoArgs[index])
   if (!isRealSudo || !holdsFifo || !isPlanned) return [deny(fifo, NOT_VERIFIED)]
 
-  const sent = broker.sent.get(sudoPid) ?? 0
+  const last = broker.sent.get(sudoPid)
   // One retry at most: each wrong try is a faillock strike (D29).
-  if (sent >= 2) return [deny(fifo, TWICE_WRONG)]
+  if ((last?.count ?? 0) >= 2) return [deny(fifo, TWICE_WRONG)]
   if (lock?.kind === 'locked') return [deny(fifo, lockedNote(lock.until, now))]
 
-  const isRetry = sent > 0
-  if (isRetry) {
-    broker.passwords.delete(sudoPid)
-    broker.remembered = undefined
-    const runId = plan.run?.id
-    const verdict = runId === undefined ? undefined : broker.verdicts.get(runId)
-    if (runId !== undefined && verdict?.kind === 'approved') broker.verdicts.set(runId, { kind: 'approved' })
-  }
-  const password = broker.passwords.get(sudoPid) ?? (isHeld(broker, now) ? broker.remembered?.password : undefined)
-  if (password !== undefined) {
-    broker.sent.set(sudoPid, sent + 1)
-    return [{ fifo, text: `ok\n${password}` }]
-  }
+  const isRetry = last !== undefined
+  if (isRetry) forgetWrong(broker, last.password)
+  // A retry is never answered by itself.
+  const password = isRetry ? undefined : (broker.passwords.get(sudoPid) ?? (isHeld(broker, now) ? broker.remembered?.password : undefined))
+  if (password !== undefined) return [sendPassword(broker, { pid, fifo, sudoPid }, password)]
   broker.queue.push({ id: broker.nextId++, kind: 'password', pid, fifo, argv: plan.kept, drop: [], run: plan.run, sudoPid, lock, arrivedAt: now, expiresAt: now + timeoutMs, isRetry })
   return []
 }
@@ -199,6 +202,13 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
   }
   broker.queue = broker.queue.filter(one => one.expiresAt > now)
   return replies
+}
+
+/** The process `pid` has gone: an unmatched request has no run end to clear it. */
+export const onGone = (broker: Broker, pid: number) => {
+  broker.plans.delete(pid)
+  broker.passwords.delete(pid)
+  broker.sent.delete(pid)
 }
 
 export const onRunEnd = (broker: Broker, runId: string): Reply[] => {

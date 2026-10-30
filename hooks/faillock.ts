@@ -37,11 +37,16 @@ export const parseFaillock = (stdout: string): number[] => {
   return times
 }
 
+// pam_faillock's check_tally: failures count within fail_interval of the latest one, and
+// lock until it plus unlock_time. Once that passes, the next attempt voids the old rows.
 export const lockState = (failures: readonly number[], conf: FaillockConf, now: number): Lock => {
   if (conf.deny === 0) return { kind: 'open' }
-  const recent = failures.filter(time => now - time < conf.failIntervalMs)
-  if (recent.length < conf.deny) return { kind: 'open', left: conf.deny - recent.length }
-  const until = conf.unlockMs === 0 ? Infinity : Math.max(...recent) + conf.unlockMs
-  // Past the unlock time the old failures may still count, so assume one more locks again.
-  return now < until ? { kind: 'locked', until } : { kind: 'open', left: 1 }
+  const latest = Math.max(...failures)
+  const counted = failures.filter(time => latest - time < conf.failIntervalMs).length
+  if (counted >= conf.deny) {
+    const until = conf.unlockMs === 0 ? Infinity : latest + conf.unlockMs
+    return now <= until ? { kind: 'locked', until } : { kind: 'open', left: conf.deny }
+  }
+  // A failure now would be the latest, so older rows count from now.
+  return { kind: 'open', left: conf.deny - failures.filter(time => now - time < conf.failIntervalMs).length }
 }

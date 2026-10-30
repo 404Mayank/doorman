@@ -45,13 +45,14 @@ Checks still to run against the real thing:
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
 - Whether a doorman pane or `$.ui.ask` appears and can be answered in Remote Control.
 - Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
+- **Open: the same-user password race (D30's residual).** A thief that opens `/proc/<helper>/fd/4` in the milliseconds after the holder check can still read the password. Plan: have the mod tell Claude, through its system prompt (`prompt.compose`), never to read doorman's FIFOs or `/proc` fds. That reverses D12 (no system-prompt note), so decide it with D12.
 - Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane. A `touch` of a hooks file didn't visibly reload the module (2026-10-28), so test it with a real content change.
 
 Build order:
 1. Done: scaffold; classifier; gate and call recorder.
 2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
 3. Built, live check pending: M2, password entry and holding (D26), remembering (D15), the retry limit and the helper's kill (D29), the lockout check, `userConfig`, and arming D21 (D28). Its live check runs in a `--plugin-dir` session, where you type the password:
-   1. `sudo true` with the password typed: it runs, and the field shows only bullets, with no flash of plain text;
+   1. `sudo true` with the password typed: it runs, and the field shows only braille cells, with no flash of plain text. Also try Left plus Backspace mid-word, and note where the cursor lands after each redraw;
    2. `sudo -k; sudo true` inside the remember window: one press;
    3. one deliberately wrong password: the retry prompt appears;
    4. a NOPASSWD command (`sudo systemctl start tailscaled`) with the field empty: it runs with no password prompt;
@@ -94,7 +95,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`) | `hooks/broker.ts` | The approval state machine |
 | `parseFaillockConf`, `parseFaillock`, `lockState` | `hooks/faillock.ts` | pam_faillock's lock state from its config and `faillock --user` output |
 | `registerUi` | `hooks/pane.tsx` | The prompt pane and the band |
-| shim, helper, listener, reply | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-lib.sh` | POSIX sh relays |
+| shim, helper, listener, reply, holder scan | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-holders`, `bin/doorman-lib.sh` | POSIX sh relays |
 
 ## The docs
 

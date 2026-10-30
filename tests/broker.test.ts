@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { createBroker, head, isHeld, onAnswer, onApprove, onPassword, onRunEnd, onTick } from '../hooks/broker'
+import { createBroker, head, isHeld, onAnswer, onApprove, onGone, onPassword, onRunEnd, onTick } from '../hooks/broker'
 import type { Run } from '../hooks/broker'
 import { classify } from '../hooks/classify'
 import { SUBAGENT_DENY } from '../hooks/gate'
@@ -118,7 +118,7 @@ describe('password requests', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 0)
     const ask = (sudoArgs: string[], isRealSudo = true, sudoPid = 10) =>
       onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid, sudoArgs, isRealSudo, holdsFifo: true, now: 2, timeoutMs: T })
-    expect(ask(['-A', '-k', 'true'])).toEqual([{ fifo: 'r.50', text: 'ok\npw' }])
+    expect(ask(['-A', '-k', 'true'])).toEqual([{ fifo: 'r.50', text: 'ok\npw', pid: 50 }])
     expect(ask(['-A', '-k', 'rm', '-rf', '/'])[0]?.text.startsWith('deny\n')).toBe(true)
     expect(ask(['-A', '-k', 'true'], false)[0]?.text.startsWith('deny\n')).toBe(true)
     expect(ask(['-A', '-k', 'true'], true, 99)[0]?.text.startsWith('deny\n')).toBe(true)
@@ -135,13 +135,13 @@ describe('password requests', () => {
     expect(onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T })).toEqual([])
     const prompt = head(broker)
     expect(prompt?.kind).toBe('password')
-    expect(onAnswer(broker, prompt?.id ?? -1, { approve: true, password: 'pw2' }, 0)).toEqual([{ fifo: 'r.50', text: 'ok\npw2' }])
+    expect(onAnswer(broker, prompt?.id ?? -1, { approve: true, password: 'pw2' }, 0)).toEqual([{ fifo: 'r.50', text: 'ok\npw2', pid: 50 }])
   })
   test('a second request from the same sudo means the password was wrong: it is dropped and asked again', () => {
     const broker = approved()
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 0)
     const ask = () => onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T })
-    expect(ask()).toEqual([{ fifo: 'r.50', text: 'ok\nbad' }])
+    expect(ask()).toEqual([{ fifo: 'r.50', text: 'ok\nbad', pid: 50 }])
     expect(ask()).toEqual([])
     expect(head(broker)).toMatchObject({ kind: 'password', isRetry: true })
   })
@@ -169,7 +169,7 @@ describe('ending a password request', () => {
     const { broker } = approve()
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 0)
     const ask = () => onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T })
-    expect(ask()).toEqual([{ fifo: 'r.50', text: 'ok\nbad' }])
+    expect(ask()).toEqual([{ fifo: 'r.50', text: 'ok\nbad', pid: 50 }])
     expect(ask()).toEqual([])
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'worse' }, 3)
     const third = ask()
@@ -203,7 +203,7 @@ describe('remembering the password (D15)', () => {
   test('a typed password answers a later run inside the window', () => {
     const broker = typed()
     expect(isHeld(broker, M - 1)).toBe(true)
-    expect(later(broker, M - 1)).toEqual([{ fifo: 'r.60', text: 'ok\npw' }])
+    expect(later(broker, M - 1)).toEqual([{ fifo: 'r.60', text: 'ok\npw', pid: 60 }])
   })
   test('the window does not slide with use, and a tick forgets it', () => {
     const broker = typed()
@@ -231,5 +231,55 @@ describe('remembering the password (D15)', () => {
     const broker = typed(createBroker())
     expect(broker.remembered).toBeUndefined()
     expect(later(broker, 1)).toEqual([])
+  })
+})
+
+describe('held passwords do not outlive their use (review, 2026-10-30)', () => {
+  const ask = (broker: ReturnType<typeof createBroker>, pid: number, sudoPid: number, args: string[], now = 2) =>
+    onPassword(broker, { pid, fifo: `r.${pid}`, sudoPid, sudoArgs: ['-A', '-k', ...args], isRealSudo: true, holdsFifo: true, now, timeoutMs: T })
+  test('a sent password is no longer held for its pid', () => {
+    const { broker } = approve()
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 0)
+    ask(broker, 50, 10, ['true'])
+    expect(broker.passwords.size).toBe(0)
+  })
+  test('an unmatched approval is cleared once its process has gone', () => {
+    const { broker } = approve(undefined, { run: undefined })
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 0)
+    expect(broker.passwords.get(10)).toBe('pw')
+    onGone(broker, 10)
+    expect([broker.plans.size, broker.passwords.size, broker.sent.size]).toEqual([0, 0, 0])
+  })
+  test('a wrong password is dropped from every sudo approved with it', () => {
+    const both = run('sudo a && sudo b')
+    const { broker } = approve(undefined, { args: ['a'], run: both })
+    onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 1, timeoutMs: T })
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 0)
+    expect(broker.passwords.get(11)).toBe('bad')
+    ask(broker, 50, 10, ['a'])
+    expect(ask(broker, 50, 10, ['a'])).toEqual([])
+    expect(ask(broker, 51, 11, ['b'])).toEqual([])
+    expect(broker.queue.map(one => [one.kind, one.sudoPid])).toEqual([['password', 10], ['password', 11]])
+  })
+  test('a retry is not answered from a remembered password either', () => {
+    const { broker } = approve(createBroker({ rememberMs: 60_000 }))
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'old' }, 0)
+    onApprove(broker, { pid: 20, fifo: 'r.20', args: ['id'], run: run('sudo id'), now: 1, timeoutMs: T })
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'typo' }, 1)
+    broker.remembered = { password: 'old', until: 60_000 }
+    ask(broker, 60, 20, ['id'])
+    expect(ask(broker, 60, 20, ['id'])).toEqual([])
+    expect(head(broker)).toMatchObject({ kind: 'password', isRetry: true })
+  })
+  test('a password prompt queued before one was remembered can use it', () => {
+    const broker = createBroker({ rememberMs: 60_000 })
+    for (const [pid, args] of [[10, 'a'], [11, 'b']] as const) {
+      onApprove(broker, { pid, fifo: `r.${pid}`, args: [args], run: undefined, now: 0, timeoutMs: T })
+      onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    }
+    ask(broker, 50, 10, ['a'])
+    ask(broker, 51, 11, ['b'])
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 3)
+    expect(onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 4)).toEqual([{ fifo: 'r.51', text: 'ok\npw', pid: 51 }])
   })
 })

@@ -1,7 +1,7 @@
 import { atom, update } from 'claude-code'
 import type { ProcessRunInit, Register } from 'claude-code'
 
-import { createBroker, head, isHeld, onAnswer, onApprove, onPassword, onRunEnd, onTick } from './broker'
+import { createBroker, head, isHeld, onAnswer, onApprove, onGone, onPassword, onRunEnd, onTick } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
@@ -31,6 +31,7 @@ type Io = {
   open: () => Promise<boolean>
   close: () => Promise<void>
   log: (text: string) => void
+  warn: (text: string) => void
 }
 
 // Running Bash calls, for matching a sudo request to the command it came from.
@@ -45,10 +46,39 @@ let account: { user: string; conf: FaillockConf } | undefined
 let hasSeenShim = false
 let shownPromptId: number | undefined
 
+// Before a password goes out: removes the FIFO's path, so nothing new can open it by
+// name, then names any process but the helper and its watchdog that already holds it.
+// Claude's Bash runs as the user and could otherwise read it (docs/spec.md § Request protocol).
+const otherHolder = async (fifo: string, helper: number): Promise<string | undefined> => {
+  if (io === undefined || context === undefined) return 'doorman is not running'
+  await io.run(['rm', '-f', fifo]).catch(() => undefined)
+  const scan = await io.run([`${context.root}/bin/doorman-holders`, fifo], { timeoutMs: 5000 }).catch(() => undefined)
+  if (scan?.exitCode !== 0) return 'the check for other readers failed'
+  for (const pid of scan.stdout.split('\n').filter(line => line !== '').map(Number)) {
+    if (pid === helper || (await parentOf(pid, io.read)) === helper) continue
+    return `pid ${pid} (${(await cmdlineOf(pid))?.join(' ').slice(0, 80) ?? 'gone'})`
+  }
+  return undefined
+}
+
 const send = async (replies: readonly Reply[]) => {
   if (io === undefined || context === undefined) return
-  for (const reply of replies) {
-    await io.run([`${context.root}/bin/doorman-reply`, reply.fifo], { stdin: `${reply.text}\n`, timeoutMs: 2000 }).catch(() => undefined)
+  const { run, warn } = io
+  const writer = `${context.root}/bin/doorman-reply`
+  const reply = (fifo: string, text: string, pid?: number) =>
+    run([writer, fifo, ...(pid === undefined ? [] : [String(pid)])], { stdin: `${text}\n`, timeoutMs: 2000 }).catch(() => undefined)
+  for (const one of replies) {
+    if (one.pid === undefined) {
+      await reply(one.fifo, one.text)
+      continue
+    }
+    const other = await otherHolder(one.fifo, one.pid)
+    if (other === undefined) {
+      await reply(one.fifo, one.text, one.pid)
+      continue
+    }
+    warn(`doorman: another process could read the password, so it wasn't sent: ${other}.`)
+    await reply(one.fifo, `deny\ndoorman: another process held the password channel open (${other}), so the password was not sent.`, one.pid)
   }
 }
 
@@ -80,7 +110,8 @@ const syncUi = async () => {
           waiting: broker.queue.length - 1,
           isPasswordHeld: isHeld(broker, now),
           sudoPid: prompt.sudoPid,
-          lockedUntil: lock?.kind === 'locked' ? lock.until : undefined,
+          // $.state holds JSON, which has no Infinity.
+          lockedUntil: lock?.kind !== 'locked' ? undefined : lock.until === Infinity ? 'reset' : lock.until,
           triesLeft: lock?.kind === 'open' && lock.left !== undefined && lock.left < (account?.conf.deny ?? 0) ? lock.left : undefined,
         }
   await io.setView(view, now)
@@ -194,6 +225,7 @@ export const register: Register = (on, options) => {
         await update($, placedState, () => false)
       },
       log: text => $.ui.log(text, { to: 'debug' }),
+      warn: text => $.ui.log(text),
     }
 
     // $.state outlives a module reload but the broker doesn't: drop a prompt left from before.
@@ -221,8 +253,10 @@ export const register: Register = (on, options) => {
     })()
 
     $.clock.every(1000, () => {
-      if (broker.queue.length === 0 && broker.remembered === undefined) return
+      if (broker.queue.length === 0 && broker.remembered === undefined && broker.plans.size === 0) return
       void (async () => {
+        // An unmatched request has no run end: drop its plan once the process has gone.
+        for (const pid of [...broker.plans.keys()]) if (io !== undefined && (await parentOf(pid, io.read)) === undefined) onGone(broker, pid)
         await send(onTick(broker, await $.clock.now()))
         await syncUi()
       })()

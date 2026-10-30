@@ -38,7 +38,13 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 - **The table's rows.** With `TZ=UTC0`, `faillock --user` prints its times in UTC. A row looks like `2026-10-30 02:32:56 SVC   sudo   …   V`, and only `V` rows count. `hooks/faillock.ts` parses this.
 - While the account is locked, the correct password is rejected with "Sorry, try again", and those attempts aren't recorded.
 - After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
-- From pam_faillock's source, read but not run: it locks once the valid failures inside `fail_interval` reach `deny`. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file, and this machine's PAM lines pass none.
+- From pam_faillock's source (`check_tally`, read 2026-10-30, not run): it counts valid failures within `fail_interval` of the *latest* failure, not of now, and locks while `now <= latest + unlock_time`. Once that passes, the next attempt voids every old row (`FAILLOCK_FLAG_UNLOCKED`), even though `faillock --user` still lists them as `V` until then. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file, and this machine's PAM lines pass none.
+
+## A reply FIFO is open to the same user (verified 2026-10-30)
+
+- **The race:** a `cat` on a requester's reply FIFO, run as the user, won the race for the reply 5 of 5 times, and the requester got nothing. `read` takes one byte at a time while `cat` drains the pipe.
+- **After the path is removed,** `readlink /proc/<pid>/fd/4` gives `<path> (deleted)`, and writing through that link still reaches the reader. While `read` waits, bash also holds the FIFO on fd 0.
+- **The holder scan:** `find /proc/[0-9]*/fd -lname …` lists holders of a deleted FIFO in about 25 ms across 350 processes. `-lname` is GNU findutils.
 
 Consequence: a deny or timeout must end before sudo reaches PAM, which is why the shim gets approval first (D17).
 
@@ -73,7 +79,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
 - In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
-- `InputProps` has no mask prop. A masked field has to show bullets and rebuild the real text from `onInput`.
+- `InputProps` has no mask prop. A masked field has to draw its own mask and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
 - `$.env.set` changes the environment of every Bash child started afterwards, and returns `{}` on success.

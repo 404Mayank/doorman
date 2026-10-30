@@ -46,12 +46,16 @@ describe('lock state', () => {
   test('deny failures lock until the last one plus the unlock time', () => {
     expect(lockState([minutesAgo(3), minutesAgo(2), minutesAgo(1)], DEFAULT_CONF, now)).toEqual({ kind: 'locked', until: minutesAgo(1) + 600_000 })
   })
-  test('past the unlock time one more failure is assumed to lock again', () => {
-    expect(lockState([minutesAgo(14), minutesAgo(13), minutesAgo(12)], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 1 })
+  test('the window counts back from the latest failure, not from now', () => {
+    // Failures at 15.5, 9.5 and 8.5 min ago: within 15 min of the latest, so locked until 10 min after it.
+    expect(lockState([minutesAgo(15.5), minutesAgo(9.5), minutesAgo(8.5)], DEFAULT_CONF, now)).toEqual({ kind: 'locked', until: minutesAgo(8.5) + 600_000 })
+  })
+  test('past the unlock time the old failures no longer count', () => {
+    expect(lockState([minutesAgo(14), minutesAgo(13), minutesAgo(12)], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 3 })
   })
   test('unlock_time 0 locks until a reset', () => {
     const conf = { ...DEFAULT_CONF, unlockMs: 0 }
-    expect(lockState([minutesAgo(14), minutesAgo(13), minutesAgo(12)], conf, now)).toEqual({ kind: 'locked', until: Infinity })
+    expect(lockState([minutesAgo(60), minutesAgo(59), minutesAgo(58)], conf, now)).toEqual({ kind: 'locked', until: Infinity })
   })
   test('deny 0 never locks', () => {
     expect(lockState([minutesAgo(1), minutesAgo(1), minutesAgo(1)], { ...DEFAULT_CONF, deny: 0 }, now)).toEqual({ kind: 'open' })
