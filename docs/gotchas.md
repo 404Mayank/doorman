@@ -83,6 +83,11 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - A `Text` line wider than the pane is clipped, not wrapped (seen live 2026-10-30).
 - `autoFocus` places the focus ring only when the pane takes the keyboard. When the next prompt replaces the tree in a pane that's already focused, the ring stays where it was, such as on Deny (seen live 2026-10-30).
 - **`$.ui.ask` from a mod reaches Remote Control** (verified 2026-10-30, Android): its dialog showed on the phone and was answered there, including free text under "Other". Neither the question nor the answer went into Claude's context or the session transcript. A doorman pane doesn't show on Remote Control. `$.ui.ask` can't be closed by the mod. The test's own `$` has no `ui.ask`; a register test answers the mod's call with a `tool.call` hook on `AskUserQuestion` returning `{ result: { questions, answers: { [question]: label } } }` (untested).
+- **A mod can't close its own `$.ui.ask` dialog** (2026-10-30, test kit).
+  - The idea: a `tool.call` hook can abandon what's beneath it by settling first (`next.signal`), so the mod could hook its own `AskUserQuestion` call.
+  - Why it fails: none of the mod's own `tool.call` hooks is called for its own `$.ui.ask`, not only the calling hook.
+  - Whether a live session differs is **(unverified)**.
+  - So a leftover dialog stays until the person answers it or presses Esc. Claude's turn goes on regardless.
 - `$.ui.log` already prefixes the plugin's name, so a text starting `doorman: ` shows it twice (seen live 2026-10-30).
 - **Only a `Pane` and the band hold a focus ring** (`UiFocusComponent`). A `ui.render` tree for `AskUserQuestion` must keep the engine's dialog node, with nothing below it. So the native question dialog can't host a masked field, and its "Other" box is plain text (from the types, 2026-10-30).
 - **Where a pane is seated is the surface's choice:** docked beside the transcript in fullscreen from 110 columns, otherwise inline above the prompt. `rows` sizes the inline block, `holdToasts` and `closeOnEscape` make it act as a dialog, and a mod can't force inline.

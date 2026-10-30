@@ -184,7 +184,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **The number** tells this question from a dialog an earlier request left up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
-- **The mod can't close the dialog.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended, without repeating the answer, which could be a mistyped password (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
+- **The mod can't close the dialog** (gotchas § Mod API: its own `tool.call` hooks never see its `$.ui.ask`). After a timeout or a run end it stays up, and a later answer only logs that the request had already ended, without repeating the answer, which could be a mistyped password (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
 
 ### Password pane
 
