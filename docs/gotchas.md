@@ -88,7 +88,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
   - Why it fails: none of the mod's own `tool.call` hooks is called for its own `$.ui.ask`, not only the calling hook.
   - Whether a live session differs is **(unverified)**.
   - So a leftover dialog stays until the person answers it or presses Esc. Claude's turn goes on regardless.
-  - On Android Remote Control, a leftover dialog stays up after the timeout, and the back button doesn't close it (user, 2026-10-30). A cancel option on `$.ui.ask` is the fix; the user has a draft feature request.
+  - On Android Remote Control, a leftover dialog stays up after the timeout, and the back button doesn't close it (user, 2026-10-30). A cancel option on `$.ui.ask` is the fix: requested in [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) (2026-10-30). Once it lands, doorman can close a dialog whose request ended, from `onTick` and `onRunEnd`.
 - `$.ui.log` already prefixes the plugin's name, so a text starting `doorman: ` shows it twice (seen live 2026-10-30).
 - **Only a `Pane` and the band hold a focus ring** (`UiFocusComponent`). A `ui.render` tree for `AskUserQuestion` must keep the engine's dialog node, with nothing below it. So the native question dialog can't host a masked field, and its "Other" box is plain text (from the types, 2026-10-30).
 - **Where a pane is seated is the surface's choice:** docked beside the transcript in fullscreen from 110 columns, otherwise inline above the prompt. `rows` sizes the inline block, `holdToasts` and `closeOnEscape` make it act as a dialog, and a mod can't force inline.
