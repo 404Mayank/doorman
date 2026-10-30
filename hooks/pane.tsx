@@ -129,7 +129,7 @@ export const registerUi = (on: On, actions: Actions) => {
           <Input
             key="password"
             autoFocus
-            label="sudo password (only your password goes here; Enter approves): "
+            label="sudo password (only your password goes here; Enter approves)"
             value={maskOf(Array.from(typed.get(prompt.id) ?? '').length)}
             onInput={onPassword}
             onSubmit={(value: string) => {
@@ -143,7 +143,7 @@ export const registerUi = (on: On, actions: Actions) => {
         {Input !== undefined && (
           <Input
             key="reason"
-            label="Deny reason, sent to Claude (never your password; optional, Enter denies): "
+            label="Deny reason, sent to Claude (never your password; optional, Enter denies)"
             onInput={(value: string) => void notes.set(prompt.id, value)}
             onSubmit={(value: string) => void deny(prompt.id, value)}
           />

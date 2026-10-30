@@ -79,6 +79,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
 - In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
+- An `Input`'s `label` is drawn with `: ` after it, so a label ending in `:` shows twice (seen live 2026-10-30, Claude Code 2.1.312).
 - `InputProps` has no mask prop. A masked field has to draw its own mask and rebuild the real text from `onInput`.
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
