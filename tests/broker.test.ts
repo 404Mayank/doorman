@@ -41,12 +41,6 @@ describe('answers', () => {
     expect(broker.plans.get(10)).toEqual({ kept: ['true'], run: run('sudo -n true') })
     expect(head(broker)).toBeUndefined()
   })
-  test('without exec (M1), approve still refuses at the shim', () => {
-    const { broker } = approve(createBroker({ canExec: false }))
-    const replies = onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
-    expect(replies[0]?.text).toContain('password entry')
-    expect(broker.plans.size).toBe(0)
-  })
   test('deny carries the note', () => {
     const { broker } = approve()
     expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: 'not now' }, 0)).toEqual([{ fifo: 'r.10', text: 'deny\ndoorman: denied by user: not now' }])

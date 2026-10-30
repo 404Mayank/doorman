@@ -45,7 +45,7 @@ export const forgetTyped = (keepId?: number) => {
   for (const id of cleared) if (id !== keepId) cleared.delete(id)
 }
 
-export const registerUi = (on: On, actions: Actions, options: { canExec: boolean }) => {
+export const registerUi = (on: On, actions: Actions) => {
   // What the person typed as a deny reason, per prompt. Not secret.
   const notes = new Map<number, string>()
 
@@ -98,7 +98,6 @@ export const registerUi = (on: On, actions: Actions, options: { canExec: boolean
         {isPasswordPrompt && prompt.sudoPid !== undefined && (
           <Text dimColor>Asked by: the real sudo, running as root (pid {prompt.sudoPid}), for the command you approved</Text>
         )}
-        {!options.canExec && <Text dimColor>This build doesn't run sudo yet: Approve answers Claude with a note instead.</Text>}
         {prompt.lockedUntil !== undefined && (
           <Text bold>
             Your account is locked by pam_faillock{' '}

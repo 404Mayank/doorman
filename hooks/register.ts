@@ -13,8 +13,6 @@ import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { matchRun } from './runs'
 import type { PromptView } from '../types'
 
-// M1: no password entry yet, so an approval still refuses at the shim and D21 stays off.
-const CAN_EXEC = false
 const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/
 
 // The same state the pane draws (hooks/pane.tsx); the engine wants each written here.
@@ -38,7 +36,7 @@ type Io = {
 // Running Bash calls, for matching a sudo request to the command it came from.
 const running = new Map<string, { command: string; agentId?: string; found: Found[] }>()
 // Both set from the plugin's options in register (userConfig in .claude-plugin/plugin.json).
-let broker = createBroker({ canExec: CAN_EXEC })
+let broker = createBroker()
 let timeoutMs = 90_000
 let io: Io | undefined
 let context: { root: string; dir: string; claudePid: number } | undefined
@@ -150,7 +148,7 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
 
 export const register: Register = (on, options) => {
   timeoutMs = Number(options.timeoutSeconds) * 1000
-  broker = createBroker({ canExec: CAN_EXEC, rememberMs: Number(options.rememberMinutes) * 60_000 })
+  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000 })
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -240,7 +238,7 @@ export const register: Register = (on, options) => {
       agentId: e.agentId,
       approver: e.approver,
       ceiling: e.ceiling,
-      isArmed: CAN_EXEC && hasSeenShim,
+      isArmed: hasSeenShim,
     }
     const early = decideBefore(situation)
     if (early !== undefined) return early
@@ -261,12 +259,8 @@ export const register: Register = (on, options) => {
     }
   })
 
-  registerUi(
-    on,
-    {
-      approve: (promptId, password) => answer(promptId, { approve: true, password }),
-      deny: (promptId, note) => answer(promptId, { deny: note }),
-    },
-    { canExec: CAN_EXEC },
-  )
+  registerUi(on, {
+    approve: (promptId, password) => answer(promptId, { approve: true, password }),
+    deny: (promptId, note) => answer(promptId, { deny: note }),
+  })
 }

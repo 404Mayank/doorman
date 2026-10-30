@@ -138,9 +138,9 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **A subagent's run** is denied (D5).
 - **Timeouts:** the `timeoutSeconds` option (§ Options, D27). They're counted from a request's arrival, so queued requests expire before the requester's watchdog.
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.
-- **M1 (current build):** `CAN_EXEC` in `hooks/register.ts` is false. An approval still answers the shim with a deny note, so no real sudo runs and PAM is never reached. D21 stays off with it.
+- **Approve:** the shim gets `exec` and runs the real sudo with `-A -k`. A password typed in the prompt is held for that sudo (§ Password).
 
-## Password (M2, not built yet)
+## Password
 
 The broker sends a password only when the request passes § Verification. Where it comes from:
 - typed in the approval prompt: Approve with the field filled holds it for the run;
@@ -155,6 +155,10 @@ Approve with the field empty (a NOPASSWD command) holds nothing. If sudo then as
 **Stopping a sudo that waits for a password** (D29): whenever the askpass helper fails, it prints the note and then kills its parent with `kill -KILL`, but only while that parent is still the real sudo (`comm` is `sudo`, effective uid 0). That's `fail` in `bin/doorman-askpass`. A failing helper alone would cost a faillock strike. This covers every failure: the retry limit, a cancel, a timeout, a run that ends, a locked account, an unverified request, and the helper's own watchdog.
 
 **Lockout check:** before asking for a password, doorman checks `faillock --user $USER`. If the account is locked, it says so instead of collecting a password that would be rejected. `hooks/faillock.ts` reads `/etc/security/faillock.conf`, falling back to pam_faillock's defaults, but not the `pam_faillock.so` arguments in `/etc/pam.d` (gotchas § pam_faillock).
+
+**Residuals:**
+- A run with two sudos can still reach 3 strikes: each sudo pid gets one retry. The "wrong passwords left" line warns before the last one.
+- A password containing `•` confuses the mask (`unmask` in `hooks/pane.tsx`), so sudo gets a wrong password and asks again.
 
 **Other plugins:** the password crosses `$.process.run`'s stdin and the pane's `ui.input`, and both are events another installed plugin can hook (gotchas § Mod API).
 

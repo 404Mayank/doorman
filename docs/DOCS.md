@@ -12,7 +12,19 @@
 
 ## Current state
 
-Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and M1 of the approval path: listener, shim, askpass helper, broker and prompt pane. In M1, `CAN_EXEC` in `hooks/register.ts` is false, so Approve still answers with a note and no real sudo runs. M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use"):
+Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and the approval path through M2:
+- **M1:** listener, shim, askpass helper, broker and prompt pane.
+- **M2:**
+  - the masked password field;
+  - remembering (D15);
+  - one retry (D29);
+  - the helper killing its sudo on failure (D29);
+  - the lockout check (`hooks/faillock.ts`);
+  - `userConfig`.
+
+  Approve now runs the real sudo, and D21 arms itself (D28). M2's unit and plumbing tests pass, but its live check, which needs you to type the password, hasn't run yet. See build order step 3.
+
+M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use", when Approve still answered with a note and ran no sudo):
 - `sudo -V` passes;
 - `sudo -S` is refused;
 - `sudo true` shows the pane with "Claude ran: sudo true";
@@ -22,8 +34,6 @@ Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder
 - "Approving covers" lists both sudos;
 - the 90 s timeout fires;
 - below 110 columns the band opens the pane.
-
-Next: M2, password entry, remembering and the lockout check. Its target is spec.md § Password and § Prompt pane, plus decisions D15, D26.
 
 Gate check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it.
 
@@ -41,7 +51,14 @@ Checks still to run against the real thing:
 Build order:
 1. Done: scaffold; classifier; gate and call recorder.
 2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
-3. Next: M2, password entry and holding (D26), remembering (D15), wrong-password retry, the lockout check, `userConfig`, and arming D21 (D28). It ends with a live check that needs the user to type their password.
+3. Built, live check pending: M2, password entry and holding (D26), remembering (D15), the retry limit and the helper's kill (D29), the lockout check, `userConfig`, and arming D21 (D28). Its live check runs in a `--plugin-dir` session, where you type the password:
+   1. `sudo true` with the password typed: it runs, and the field shows only bullets, with no flash of plain text;
+   2. `sudo -k; sudo true` inside the remember window: one press;
+   3. one deliberately wrong password: the retry prompt appears;
+   4. a NOPASSWD command (`sudo systemctl start tailscaled`) with the field empty: it runs with no password prompt;
+   5. text in the composer: the pane opens unfocused, with the field hidden and the ctrl+x Tab line shown.
+
+   Afterwards, `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).
 
 Later: `allowSubagents`; a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
@@ -68,7 +85,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 |:---|:---|:---|
 | `classify` | `hooks/classify.ts` | Strict recognizer: privilege commands found, `isSudoOnly` |
 | `decideBefore`, `decideAfter` | `hooks/gate.ts` | The gate's pure decisions |
-| `register` | `hooks/register.ts` | Wires everything: env, the listener, request verification, the gate, the recorder, the pane actions. `CAN_EXEC` switches M2 on |
+| `register` | `hooks/register.ts` | Wires everything: options, env, the listener, request verification, the lockout check, the gate, the recorder, the pane actions |
 | `planShim` | `hooks/shim-plan.ts` | What the shim does with sudo's arguments |
 | `parseSudoArgs` | `hooks/sudo-options.ts` | sudo's option parser, shared by the classifier and the shim plan |
 | `topShell`, `isRealSudo` | `hooks/procs.ts` | `/proc` readers over an injected `read` |

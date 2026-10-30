@@ -34,8 +34,6 @@ type Queued = Prompt & { fifo: string; drop: number[] }
 type Verdict = { kind: 'approved'; password?: string } | { kind: 'denied'; note: string }
 
 export type Broker = {
-  /** False until password entry exists (M1): an approval then still refuses at the shim. */
-  canExec: boolean
   /** How long a typed password is remembered across runs (D15); 0 = only for its run. */
   rememberMs: number
   /** Per run, what the user decided. */
@@ -51,8 +49,7 @@ export type Broker = {
   nextId: number
 }
 
-export const createBroker = (options: { canExec?: boolean; rememberMs?: number } = {}): Broker => ({
-  canExec: options.canExec ?? true,
+export const createBroker = (options: { rememberMs?: number } = {}): Broker => ({
   rememberMs: options.rememberMs ?? 0,
   verdicts: new Map(),
   plans: new Map(),
@@ -62,7 +59,6 @@ export const createBroker = (options: { canExec?: boolean; rememberMs?: number }
   nextId: 1,
 })
 
-const NOT_YET = 'doorman: approved, but password entry arrives in a later build, so sudo was not run.'
 const TIMED_OUT = 'doorman: approval timed out'
 const RUN_ENDED = 'doorman: the Bash command ended'
 const NOT_VERIFIED = 'doorman: this password request did not come from a sudo doorman approved.'
@@ -91,7 +87,6 @@ const isListed = (run: Run, args: readonly string[]) =>
 
 // Runs the shim: records the plan and holds the run's password for its pid.
 const approveShim = (broker: Broker, item: { pid: number; fifo: string; argv: string[]; drop: number[]; run?: Run }, password: string | undefined): Reply => {
-  if (!broker.canExec) return deny(item.fifo, NOT_YET)
   broker.plans.set(item.pid, { kept: keptArgs(item.argv, item.drop), run: item.run })
   if (password !== undefined) broker.passwords.set(item.pid, password)
   return exec(item.fifo, item.drop)
