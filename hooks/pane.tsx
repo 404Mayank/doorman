@@ -92,9 +92,6 @@ export const forgetTyped = (keepId?: number) => {
 }
 
 export const registerUi = (on: On, actions: Actions) => {
-  // What the person typed as a deny reason, per prompt. Not secret.
-  const notes = new Map<number, string>()
-
   const approve = (prompt: PromptView) => {
     const password = typed.get(prompt.id) || undefined
     // A password is needed, typed or remembered: an empty Enter would only cancel sudo.
@@ -132,28 +129,21 @@ export const registerUi = (on: On, actions: Actions) => {
     return (
       <Box flexDirection="column">
         <Text bold>
-          sudo asked for your password · {secondsLeft(prompt, now)}s
+          {prompt.isRetry ? 'Wrong password: one more try' : 'sudo needs your password'} · {secondsLeft(prompt, now)}s
           {prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''}
         </Text>
-        {prompt.isRetry && <Text bold>Wrong password: one more try, then doorman stops sudo.</Text>}
         <Text>$ {shellText(['sudo', ...prompt.argv])}</Text>
-        {prompt.command === undefined ? (
-          <Text dimColor>Couldn't match this to a Bash command Claude ran: approve only if you expected it.</Text>
-        ) : (
-          <Text dimColor>Claude ran: {prompt.command}</Text>
-        )}
-        {prompt.sudos.length > 1 && <Text dimColor>Approving covers: {prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}</Text>}
-        {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, as root (pid {prompt.sudoPid})</Text>}
+        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>Claude ran: {prompt.command}</Text>}
+        {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, pid {prompt.sudoPid}</Text>}
         {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.</Text>}
         {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}
-        {takesPassword && !e.props.isFocused && (
-          <Text bold>Press ctrl+x then Tab (or click here) before typing your password: until then your keys go to Claude's chat.</Text>
-        )}
+        {takesPassword && !e.props.isFocused && <Text bold>Press ctrl+x then Tab (or click here) before typing: your keys go to Claude until then.</Text>}
         {takesPassword && e.props.isFocused && (
           <Input
             key="password"
             autoFocus
-            label="sudo password (only your password goes here; Enter approves)"
+            label="Password"
+            submitLabel="approve"
             value={maskOf(Array.from(typed.get(prompt.id) ?? '').length)}
             onInput={onPassword}
             onSubmit={(value: string) => {
@@ -162,20 +152,12 @@ export const registerUi = (on: On, actions: Actions) => {
             }}
           />
         )}
-        {takesPassword && e.props.isFocused && cleared.has(prompt.id) && <Text dimColor>doorman lost track of that edit, so the field was cleared: type the password again.</Text>}
-        {Input !== undefined && (
-          <Input
-            key="reason"
-            label="Deny reason, sent to Claude (never your password; optional, Enter denies)"
-            onInput={(value: string) => void notes.set(prompt.id, value)}
-            onSubmit={(value: string) => void deny(prompt.id, value)}
-          />
-        )}
+        {takesPassword && e.props.isFocused && cleared.has(prompt.id) && <Text dimColor>That edit was lost, so the field was cleared: type it again.</Text>}
         {!canApprove && <Text>Password needed at the computer: approve it there, or deny here.</Text>}
         <Box>
           {canApprove && <Button key="approve" variant="primary" label="Approve" onPress={() => void approve(prompt)} />}
           {canApprove && <Text> </Text>}
-          <Button key="deny" label="Deny" onPress={() => void deny(prompt.id, notes.get(prompt.id) ?? '')} />
+          <Button key="deny" label="Deny" onPress={() => void deny(prompt.id, '')} />
           {prompt.isPasswordHeld && <Text> </Text>}
           {prompt.isPasswordHeld && <Button key="forget" label="Forget password" onPress={() => void actions.forget()} />}
         </Box>

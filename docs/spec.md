@@ -189,16 +189,16 @@ One request at a time: the head of the broker's queue. An approve request is ask
 ### Password pane
 
 - **Opens only when sudo asks for a password** and none is held: a password request in the queue. A NOPASSWD command, or one inside the remember window, never shows it. It asks for focus right after the dialog was answered, when the prompt usually has the keys over an empty composer.
-- **Shows:**
-  - "sudo asked for your password", and "Wrong password" on a retry;
-  - `$ sudo …` (the approved argv) and "Claude ran: …";
-  - "Asked by: the real sudo, as root (pid N)" (D9);
-  - the wrong passwords left once some are used;
-  - the seconds left, and how many requests wait behind this one.
+- **Shows,** kept short (user, 2026-10-30):
+  - "sudo needs your password", or "Wrong password: one more try" on a retry, with the seconds left and how many requests wait behind it;
+  - `$ sudo …` (the approved argv), and "Claude ran: …" in dim when it says more than that line;
+  - "Asked by: the real sudo, pid N" in dim (D9);
+  - the wrong passwords left once some are used.
 - **Takes:**
-  - a masked password field (below);
-  - a deny-reason `Input`, where Enter denies;
+  - a masked field labelled "Password", whose Enter hint reads "approve" (`submitLabel`);
   - Approve and Deny buttons, plus Forget password while one is remembered (a queued prompt from before it was).
+
+  No deny-reason field: the command was already approved in the dialog, and no plain-text field sits beside the password.
 - **Password field:**
   - `InputProps` has no mask, so each position is drawn as its own braille cell (`maskOf`, U+2801 onward). `unmask` maps the cells an edit leaves back to the characters they stand for, so Backspace, Delete and typing work anywhere in the field, as in a plain one. Cells out of order clear the field.
   - The real text lives only in a module `Map` in `hooks/pane.tsx`, never in `$.state`. `forgetTyped` drops it when the prompt is answered or the head prompt changes. `typed` in `$.state` is a redraw counter only.

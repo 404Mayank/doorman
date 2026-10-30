@@ -243,7 +243,8 @@ describe('the masked password field', () => {
     await asked($, on, flowWorld({ answers: [APPROVE] }))
     for (const surface of ['terminal', 'desktop'] as const) {
       const ui = await $.ui.mount({ ...PANE, surface })
-      expect(await ui.find({ type: 'Text', text: /Asked by: the real sudo, as root \(pid 10\)/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Asked by: the real sudo, pid 10/ })).toBeDefined()
+      expect(await ui.find({ type: 'Input', key: 'reason' })).toBeUndefined()
       await ui.input({ key: 'password', text: 's', kind: 'change' })
       await ui.input({ key: 'password', text: `${maskOf(1)}e`, kind: 'change' })
       expect((await ui.find({ type: 'Input', key: 'password' }))?.props.value).toBe(maskOf(2))
@@ -255,7 +256,7 @@ describe('the masked password field', () => {
     await asked($, on, flowWorld({ answers: [APPROVE] }))
     const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: false }, surface: 'terminal' })
     expect(await ui.find({ type: 'Input', key: 'password' })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /before typing your password/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /before typing/ })).toBeDefined()
     await ui.unmount()
   })
 
@@ -335,7 +336,7 @@ describe('a sudo that needs a password', () => {
     const world = flowWorld({ answers: [APPROVE] })
     await asked($, on, world)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: /sudo asked for your password/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /sudo needs your password/ })).toBeDefined()
     await ui.input({ key: 'password', text: '', kind: 'submit' })
     await ui.press({ key: 'approve' })
     expect(replyTo(world, 50)).toEqual([])
