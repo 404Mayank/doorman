@@ -86,7 +86,12 @@ Build order:
    Make step 3's wrong password a throwaway canary such as `doorman-canary-7Q`. Afterwards, grep `~/.claude/` and `$XDG_RUNTIME_DIR/doorman/` for it: the reply carries the password through `$.process.run` stdin, and no file Claude can read may hold it. `faillock --user $USER` should show only step 3's strike.
 4. Then: cross-session remembering in the keyring (D16).
 
-Later: `allowSubagents`; a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
+Later:
+- **`allowSubagents`, as the user proposed 2026-10-30:** a subagent's sudo, background ones included, is asked in the main session's approval dialog instead of being denied (D5).
+  - The dialog names the subagent (its type, and the Agent call's task description) and the subagent's own reason, given through a doorman tool or its request.
+  - It labels the reason as the subagent's words, not checked by doorman, because it's model-written and could carry prompt injection.
+  - Not designed yet.
+- a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
 
 For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` in a second terminal. The "term use" peer session can drive one, and it never types a password. The install route for others (a marketplace in this repo) is set up when the mod is shared.
 
