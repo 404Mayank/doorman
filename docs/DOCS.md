@@ -65,6 +65,11 @@ Build order:
    10. a timeout, then Claude retrying the same command: do the dialogs stack, and does the request number tell them apart?
    11. a thief: approve `sudo true`. When the password pane opens, have Claude's Bash start `cat "$DOORMAN_DIR"/r.<helper pid>.*` (pid from `pgrep -f doorman-askpass`), then type the canary. Expect a deny naming the `cat`'s pid, only deny text in the `cat`'s output, and no faillock row. Even if the defense fails, only the canary leaks.
 
+   Done live in the new flow (2026-10-30, Claude Code 2.1.312):
+   - the approval dialog on Android Remote Control: Approve ran `sudo true`, and text under Other denied with "denied by user: <text>";
+   - the answer-by time matched the phone's local clock;
+   - the terminal's password pane took the cursor and showed braille cells.
+
    Done live before the redesign (2026-10-30, Claude Code 2.1.312), with approval still in the pane:
    - no permission prompt at session start;
    - the pane opens focused, and hides the field behind the ctrl+x Tab line when it loses focus;
