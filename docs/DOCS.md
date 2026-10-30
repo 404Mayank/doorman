@@ -72,7 +72,7 @@ Build order:
    - a password prompt shows Asked by and a denied one left no faillock row;
    - a wrong password brought the retry prompt with "2 wrong password(s) left", and the right one then ran sudo.
 
-   The failed try was in the sudo log, but the success after it cleared faillock's rows (`pam_faillock.so authsucc`).
+   The failed try was in the sudo log, but the success after it cleared faillock's rows (`pam_faillock.so authsucc`). The wrong password was the canary `doorman-canary-7Q`, and afterwards no file under `~/.claude/`, `/tmp/claude-1000/` or `$XDG_RUNTIME_DIR/doorman/` held it, except this work's own transcripts, which quote it.
 
    Still to run: the cursor after a mid-word Backspace, and step 8 (the thief).
 
