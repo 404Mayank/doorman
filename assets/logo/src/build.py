@@ -11,6 +11,7 @@ INK = "#15171A"
 WHITE = "#F2F4F6"
 BLUE_ON_DARK = "#7DB3F5"
 BLUE_ON_LIGHT = "#3B7DD8"
+GREY = "#A4ABB5"
 
 # Geometry, in a 256 box. Widths and heights are multiples of 10 so that at the
 # square's .8 scale every straight edge lands on a whole pixel at 32 px.
@@ -29,6 +30,8 @@ HASH_WIDTH, HASH_HEIGHT = 74, 82
 
 NAME_SIZE = 180
 NAME_GAP = 32
+
+GLYPHS = json.loads((SRC / "glyphs.json").read_text())
 
 
 def door_with_hole(mask_id, box, door, hole, fill):
@@ -81,16 +84,41 @@ def square_16():
     )
 
 
-def wordmark(fill, blue):
-    name = json.loads((SRC / "name.json").read_text())
-    scale = NAME_SIZE / name["unitsPerEm"]
-    width = round(RIGHT + NAME_GAP + name["width"] * scale) - LEFT
-    height = HEIGHT + DROP
-    body = (
-        f"{mark(fill, blue)}\n  "
-        f'<path fill="{fill}" transform="translate({RIGHT + NAME_GAP} {FLOOR}) scale({scale:g})" d="{name["path"]}"/>'
+def lettering(key, x, baseline, size, fill):
+    return (
+        f'<path fill="{fill}" transform="translate({x} {baseline}) scale({size / 1000:g})" d="{GLYPHS[key]["path"]}"/>'
     )
+
+
+def wordmark(fill, blue):
+    width = round(RIGHT + NAME_GAP + GLYPHS["name"]["width"] * NAME_SIZE / 1000) - LEFT
+    height = HEIGHT + DROP
+    body = f"{mark(fill, blue)}\n  {lettering('name', RIGHT + NAME_GAP, FLOOR, NAME_SIZE, fill)}"
     return svg(f"{LEFT} {TOP} {width} {height}", body, (round(width * 0.3), round(height * 0.3)))
+
+
+def social_preview():
+    """The card for links to the repository, centred as a block."""
+    size, text_gap, name_size, line_size = 1.5, 68, 164, 44
+    text_width = GLYPHS["line2"]["width"] * line_size / 1000
+    left = round((1280 - (RIGHT - LEFT) * size - text_gap - text_width) / 2)
+    top = round((640 - (HEIGHT + DROP) * size) / 2)
+    text = round(left + (RIGHT - LEFT) * size + text_gap)
+    floor = round(top + HEIGHT * size)  # the last line stands on the shut door's foot
+    return svg(
+        "0 0 1280 640",
+        "\n  ".join(
+            [
+                f'<path fill="{INK}" d="M0 0H1280V640H0z"/>',
+                f'<g transform="translate({left - LEFT * size:g} {top - TOP * size:g}) scale({size})">',
+                mark(WHITE, BLUE_ON_DARK),
+                "</g>",
+                lettering("name", text - 6, floor - 58 - 86, name_size, WHITE),
+                lettering("line1", text, floor - 58, line_size, GREY),
+                lettering("line2", text, floor, line_size, GREY),
+            ]
+        ),
+    )
 
 
 FILES = {
@@ -100,11 +128,13 @@ FILES = {
     "logo-mark-on-dark.svg": lambda: svg("0 0 256 256", mark(WHITE, BLUE_ON_DARK)),
     "logo-wordmark.svg": lambda: wordmark(INK, BLUE_ON_LIGHT),
     "logo-wordmark-on-dark.svg": lambda: wordmark(WHITE, BLUE_ON_DARK),
+    "social-preview.svg": social_preview,
 }
 
 for filename, draw in FILES.items():
     (OUT / filename).write_text(draw())
 if "--png" in sys.argv[1:]:
-    subprocess.run(
-        ["rsvg-convert", "-w", "1024", OUT / "logo-square.svg", "-o", OUT / "logo-square.png"], check=True
-    )
+    for name, width in (("logo-square", 1024), ("social-preview", 1280)):
+        subprocess.run(
+            ["rsvg-convert", "-w", str(width), OUT / f"{name}.svg", "-o", OUT / f"{name}.png"], check=True
+        )
