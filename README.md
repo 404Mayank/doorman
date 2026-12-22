@@ -29,6 +29,7 @@ Then restart Claude Code.
 ## Requirements
 
 - **Linux**, with `sudo` or `sudo-rs` and GNU findutils. Tested on Ubuntu 26.10 (sudo-rs), Fedora 45 and Arch. It doesn't work on Alpine, whose BusyBox `find` can't run the check doorman makes before it sends a password.
+- **A sudo that asks for one password.** One-time codes and other second prompts aren't supported: doorman takes a second question from the same `sudo` to mean the password was wrong.
 - **Claude Code in a terminal.** Tested only on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
 - **`secret-tool`** and a running keyring, only if you turn on saving the password.
 
@@ -49,7 +50,7 @@ Run as root? (#1, answer by 14:32:07)
 Deny    Approve
 ```
 
-- **Approve** runs it. The one approval covers the `sudo` commands listed. Any other `sudo` from the same run, such as one inside a script, asks again.
+- **Approve** runs it. The one approval covers the `sudo` commands listed. Any other `sudo` from the same run, such as one inside a script, asks again. A command that runs in the background keeps its approval, or its refusal, until it ends.
 - **Deny**, or Esc, refuses every `sudo` in that run.
 - **Other** denies too, and sends Claude what you type as the reason.
 
@@ -68,11 +69,11 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 
 - Type the password only when the field is showing. If the pane says to press ctrl+x then Tab first, your keys are still going to Claude.
 - In a narrow terminal, a line above the prompt says `press 1` to open the pane.
-- While sudo waits for a password, a one-word message to Claude is held back once, in case it is the password. Send it again within 30 seconds to send it.
+- While sudo waits for a password, a one-word message to Claude is held back once, in case it is the password. Send the same word again within 30 seconds to send it.
 
 ## How it behaves
 
-- **Remembering.** A typed password is kept in memory for 5 minutes, so the next command needs only Approve. **Forget password** in the pane drops it, and **Approve, type password again** in the dialog replaces it.
+- **Remembering.** A typed password is kept in memory for 5 minutes, so the next command needs only Approve. To drop it, choose **Approve, type password again** in the dialog: doorman forgets it, deletes it from the keyring if it was saved there, and the pane asks for a new one. **Forget password** does the same without approving anything, but you will rarely see it: the pane opens only when there is no password to send, so the button shows only if you typed one for another `sudo` while this one waited.
 - **Permission prompts.** A command made only of `sudo` calls skips Claude Code's own permission prompt and the auto mode check: doorman's question is its only review. Your own permission rules and hooks still apply. The first `sudo` of a session may still get both. A command that mixes `sudo` with anything else gets Claude Code's usual review, and then doorman's.
 - **Passwordless commands.** A `NOPASSWD` command still needs your approval. It never asks for a password.
 - **Several at once.** Requests are asked one at a time.
@@ -84,6 +85,7 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 - `su`, `doas`, `pkexec` and `run0` in a plain command. Claude is told to use `sudo`.
 - `sudo -S` and `sudo -A`, which would take the password from somewhere else.
 - A request you don't answer in time (90 seconds by default).
+- A `sudo` command too long to show you whole (about 1,500 characters). Claude is told to put long content in a file first. A long Bash command around a short `sudo` is cut in the question, which says by how much.
 - A third password try on one `sudo`. After two wrong ones, doorman stops it.
 - Any `sudo`, if doorman's listener has stopped during the session.
 
@@ -91,7 +93,7 @@ If doorman can't start at all, it says so, and `sudo` behaves as it would withou
 
 ## If your account gets locked
 
-Some distros, Arch among them, lock sudo after repeated wrong passwords (`pam_faillock`). By default it takes 3 wrong tries, and the lock lasts 10 minutes. Where `faillock` reports your failures, doorman warns you before the last try and won't send a remembered password on it. Don't count on that if several `sudo` commands are given wrong passwords at the same moment.
+Some distros, Arch among them, lock sudo after repeated wrong passwords (`pam_faillock`). By default it takes 3 wrong tries, and the lock lasts 10 minutes. Where `faillock` reports your failures, doorman warns you before the last try and won't send a remembered password on it. While any failure is on record, it also asks again instead of sending a password that no `sudo` has accepted yet. Don't count on that if several `sudo` commands are given wrong passwords at the same moment.
 
 If you are locked, wait for the unlock time, or clear your failures from a terminal:
 
@@ -109,7 +111,7 @@ In Claude Code, open `/plugin`, choose doorman under **Installed**, then **Confi
 | Setting | What it does | Default |
 | --- | --- | --- |
 | Prompt timeout (seconds) (`timeoutSeconds`) | How long a request waits before it is denied. A request queued behind another can wait up to twice as long. Claude's Bash tool gives up after 120 seconds by default, so keep this below that | 90 |
-| Remember the password (minutes) (`rememberMinutes`) | How long a typed password is kept in memory. 0 asks for it on each new run. Remembering is off if `kernel.yama.ptrace_scope` is 0 or missing | 5 |
+| Remember the password (minutes) (`rememberMinutes`) | How long a typed password is kept in memory. 0 asks for it on each new run. Remembering is off if `kernel.yama.ptrace_scope` is 0 or missing, and doorman says so when a session starts | 5 |
 | Save the password in the keyring (`rememberAcrossSessions`) | Saves a password sudo accepted in your desktop keyring, so later sessions only need Approve. **Claude can read it while the keyring is unlocked.** It is then held for the whole session, whatever the two rules above say | off |
 | Let subagents ask for sudo (`allowSubagents`) | Asks you about a subagent's or teammate's `sudo` instead of refusing it. The question shows its task and its stated reason, which doorman doesn't check | off |
 
@@ -130,7 +132,7 @@ doorman makes sure you see a `sudo` before it runs, and keeps your password out 
 **What it doesn't do:**
 
 - **It can be skipped.** `/usr/bin/sudo` by full path, a script that resets `PATH`, or an alias or function named `sudo` gets no doorman question. Without a terminal such a `sudo` normally fails. It still runs if the command is `NOPASSWD`, or if you have set `SUDO_ASKPASS` yourself.
-- **The password can be stolen.** A program running as you can race doorman for the password, draw a fake prompt, or open the pane and receive what you type.
+- **The password can be stolen.** Anything that runs as you can capture it, a command you approve included. For example, a command that changes `PATH` can make doorman's own helper load other code, and a program can draw a fake prompt or open the pane to receive what you type. No tool that runs as your user can prevent this. doorman catches the simple case, another program reading its password channel. So approve only commands you understand, not only their `sudo` part.
 - **Other plugins can see it.** A Claude Code plugin you have installed can read what you type in the pane and what doorman passes to other programs. A plugin that answers questions by itself would answer doorman's too.
 - **The keyring setting gives it up.** While the keyring is unlocked, any command, Claude's included, can read the saved password with `secret-tool`.
 - **Approval means root.** What you approve runs as root, including anything it starts. An editor or pager run with `sudo` can open a root shell.
