@@ -1021,6 +1021,9 @@ describe('arming D21', () => {
   test("but not for a command doorman's question would cut", asSubagent, async ($, on) => {
     expect(await verdictAfter($, on, 'sudo true', { tool: 'Bash', command: `sudo tee x <<'EOF'\n${'y'.repeat(2000)}\nEOF` })).toBe('ask')
   })
+  test('nor with nobody asked, when it is the only review', { options: { allowSubagents: true, dangerouslyAutoApprove: true } }, async ($, on) => {
+    expect(await verdictAfter($, on, 'sudo true')).toBe('ask')
+  })
   test('nor for the Monitor tool', asSubagent, async ($, on) => {
     expect(await verdictAfter($, on, 'sudo true', { tool: 'Monitor', command: 'sudo id' })).toBe('ask')
   })
@@ -1199,6 +1202,14 @@ describe('what Claude reads after a call that used sudo', () => {
     await settle()
     expect(world.replies).toHaveLength(2)
     expect(later.context).toEqual(['from another hook'])
+  })
+  test('or, with nobody asked, that nobody was', { options: { dangerouslyAutoApprove: true } }, async ($, on) => {
+    const world = newWorld()
+    const answered = await callWith($, on, world, { text: 'done' })
+    expect([world.asked, world.opened]).toEqual([[], []])
+    expect(world.logs.filter(text => text.startsWith('YOLO is on'))).toHaveLength(1)
+    expect(answered.context).toHaveLength(1)
+    expect(answered.context?.[0]).toContain('without asking the user')
   })
   test('the note of a refusal its output hides', async ($, on) => {
     expect((await callWith($, on, newWorld({ answers: [DENY] }), { text: 'done' })).context).toEqual([DENIED])

@@ -381,6 +381,8 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
 const SHELL_TOOLS = ['Bash', 'Monitor'] as const
 
 const HOW_IT_WORKS = 'The user approved this sudo through doorman. Nothing is cached: each new sudo command asks them again, and sudo -n or sudo -v proves nothing. Use plain sudo.'
+const AUTO_APPROVED =
+  "doorman ran this sudo without asking the user, because they turned that on. So nobody has checked your sudo commands: run only what the task needs, and ask the user before anything that is hard to undo. Use plain sudo."
 const SKIPPED_DOORMAN = "That sudo didn't go through doorman. Run it as plain sudo from the Bash tool. Don't use sudo -S, and don't ask the user for their password."
 
 // What Claude reads after a foreground call's result, `text`, and the user doesn't see.
@@ -391,7 +393,7 @@ const notesAfter = (runId: string, agentId: string | undefined, text: string): s
   if (refused !== undefined && !text.includes(refused)) notes.push(refused)
   if (refused === undefined && broker.ran.has(runId) && !told.has(agentId)) {
     told.add(agentId)
-    notes.push(HOW_IT_WORKS)
+    notes.push(broker.autoApproves ? AUTO_APPROVED : HOW_IT_WORKS)
   }
   if (context !== undefined && /^sudo: .*a terminal is required to /im.test(text)) notes.push(SKIPPED_DOORMAN)
   return notes
@@ -399,7 +401,7 @@ const notesAfter = (runId: string, agentId: string | undefined, text: string): s
 
 export const register: Register = (on, options) => {
   timeoutMs = Number(options.timeoutSeconds) * 1000
-  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000, allowSubagents: options.allowSubagents === true })
+  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000, allowSubagents: options.allowSubagents === true, autoApproves: options.dangerouslyAutoApprove === true })
   isKeyring = false
   savedLookup = undefined
 
@@ -425,6 +427,7 @@ export const register: Register = (on, options) => {
     // Last: without DOORMAN_DIR the shim passes sudo through.
     const path = (await $.env.get('PATH')) ?? ''
     if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
+    if (broker.autoApproves) $.ui.log('YOLO is on: every sudo runs as root without asking you. Turn it off under /plugin, doorman, Configure options.')
     const user = (await $.process.run(['id', '-un'])).stdout.trim()
     const zone = /^([+-])(\d\d)(\d\d)$/.exec((await $.process.run(['date', '+%z'])).stdout.trim())
     if (zone !== null) utcOffsetMs = (zone[1] === '-' ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3])) * 60_000
@@ -534,7 +537,8 @@ export const register: Register = (on, options) => {
       allowsSubagents: broker.allowSubagents,
       isInteractive: broker.isInteractive,
       ceiling: e.ceiling,
-      isArmed: hasSeenShim,
+      // With nobody asked, Claude Code's own review is the only one left.
+      isArmed: hasSeenShim && !broker.autoApproves,
       isShownWhole: isShownWhole(command, sudosOf(classification.found)),
     }
     const early = decideBefore(situation)

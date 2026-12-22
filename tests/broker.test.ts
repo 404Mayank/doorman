@@ -9,9 +9,9 @@ const run = (command: string, agentId?: string): Run => ({ id: `run:${command}`,
 const T = 90_000
 
 const DENIED = "doorman: the user denied this sudo, so it was not run. Don't retry it or look for another way to get root. If they ask for it later, run it again: doorman asks them each time."
-const CANCELLED = 'doorman: the user approved this sudo but cancelled at the password prompt, so it was stopped before it ran (exit 137 is doorman stopping it, not a crash). Ask them before running it again.'
+const CANCELLED = 'doorman: the user cancelled at the password prompt, so it was stopped before it ran (exit 137 is doorman stopping it, not a crash). Ask them before running it again.'
 const UNANSWERED = "doorman: nobody answered the approval question in time, so sudo was not run. The user didn't refuse it. Tell them what you want to run, and run it again when they reply."
-const NO_PASSWORD = "doorman: the user approved this sudo, but the password wasn't typed in time, so it was stopped before it ran (exit 137 is doorman stopping it, not a crash). Tell the user to type it in the doorman pane in Claude Code, never in the chat, and run it again when they're ready."
+const NO_PASSWORD = "doorman: the password for this sudo wasn't typed in time, so it was stopped before it ran (exit 137 is doorman stopping it, not a crash). Tell the user to type it in the doorman pane in Claude Code, never in the chat, and run it again when they're ready."
 const LOCKED = 'doorman: sudo was not run. Too many wrong passwords have locked sudo for the user'
 
 // A broker that remembers `password`, as if typed for an earlier run.
@@ -53,6 +53,31 @@ describe('approve requests', () => {
     expect(approve(broker, { pid: 11, run: undefined, candidates: two(undefined, 'a1') }).replies).toEqual([])
     expect(approve(undefined, { run: undefined, candidates: two('a1', 'a2') }).replies[0]?.text).toContain(SUBAGENT_DENY)
     expect(approve(createBroker({ allowSubagents: true }), { run: undefined, candidates: two('a1', 'a2') }).replies).toEqual([])
+  })
+  describe('with dangerouslyAutoApprove', () => {
+    const yolo = (extra = {}) => createBroker({ autoApproves: true, ...extra })
+    const exec = [{ fifo: 'r.10', text: 'exec' }]
+    test('nobody is asked, whatever ran it', () => {
+      const { broker, replies } = approve(yolo())
+      expect(replies).toEqual(exec)
+      expect(head(broker)).toBeUndefined()
+      // One the classifier didn't list, one no call accounts for, and one of several identical calls.
+      expect(approve(yolo(), { args: ['id'] }).replies).toEqual(exec)
+      expect(approve(yolo(), { run: undefined }).replies).toEqual(exec)
+      expect(approve(yolo(), { run: undefined, candidates: [run('sudo true'), run('sudo true', 'a1')] }).replies).toEqual(exec)
+    })
+    test('what is refused without a question still is', () => {
+      expect(approve(yolo(), { run: run('sudo true', 'a1') }).replies[0]?.text).toContain(SUBAGENT_DENY)
+      expect(approve(yolo({ allowSubagents: true }), { run: run('sudo true', 'a1') }).replies).toEqual(exec)
+      expect(approve(yolo({ isInteractive: false })).replies[0]?.text).toContain(NO_PERSON_DENY)
+      expect(approve(yolo(), { args: ['-S', 'true'] }).replies[0]?.text).toStartWith('deny')
+    })
+    test('the password is still asked for, and cancelling there refuses the rest of the run', () => {
+      const { broker } = approve(yolo())
+      expect(onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 0, timeoutMs: T })).toEqual([])
+      expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 0)[0]?.text).toContain(CANCELLED)
+      expect(approve(broker, { pid: 11 }).replies[0]?.text).toStartWith('deny')
+    })
   })
   test('anything else waits for the user', () => {
     const { broker, replies } = approve()

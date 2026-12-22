@@ -53,6 +53,8 @@ export type Broker = {
   rememberMs: number
   /** The allowSubagents option; the gate reads it here too. */
   allowSubagents: boolean
+  /** The dangerouslyAutoApprove option: nobody is asked to approve. */
+  autoApproves: boolean
   /** A person is at the prompt (`session.start`); the gate reads it here too. */
   isInteractive: boolean
   /** Per run, what the user decided. */
@@ -73,9 +75,10 @@ export type Broker = {
   nextId: number
 }
 
-export const createBroker = (options: { rememberMs?: number; allowSubagents?: boolean; isInteractive?: boolean } = {}): Broker => ({
+export const createBroker = (options: { rememberMs?: number; allowSubagents?: boolean; autoApproves?: boolean; isInteractive?: boolean } = {}): Broker => ({
   rememberMs: options.rememberMs ?? 0,
   allowSubagents: options.allowSubagents ?? false,
+  autoApproves: options.autoApproves ?? false,
   isInteractive: options.isInteractive ?? true,
   verdicts: new Map(),
   refused: new Map(),
@@ -97,7 +100,7 @@ const denied = (reason: string) =>
     reason === '' ? "Don't retry it or look for another way to get root. If they ask for it later, run it again: doorman asks them each time." : `Their reason: ${reason.replace(/\s+/g, ' ')}`,
   )
 const CANCELLED = refusal(
-  `the user approved this sudo but cancelled at the password prompt, ${KILLED}`,
+  `the user cancelled at the password prompt, ${KILLED}`,
   'the user cancelled at the password prompt for another sudo in this command',
   'Ask them before running it again.',
 )
@@ -107,7 +110,7 @@ const UNANSWERED = refusal(
   "The user didn't refuse it. Tell them what you want to run, and run it again when they reply.",
 )
 const NO_PASSWORD = refusal(
-  `the user approved this sudo, but the password wasn't typed in time, ${KILLED}`,
+  `the password for this sudo wasn't typed in time, ${KILLED}`,
   "the password for another sudo in this command wasn't typed in time",
   "Tell the user to type it in the doorman pane in Claude Code, never in the chat, and run it again when they're ready.",
 )
@@ -234,6 +237,11 @@ export const onApprove = (
   const verdict = run === undefined ? undefined : broker.verdicts.get(run.id)
   if (verdict?.kind === 'denied') return [refuse(broker, request, verdict.note)]
   if (verdict?.kind === 'approved' && run !== undefined && isListed(run, args)) {
+    return [approveShim(broker, { pid, fifo, argv: args, drop: plan.drop, run })]
+  }
+
+  if (broker.autoApproves) {
+    if (run !== undefined && verdict === undefined) broker.verdicts.set(run.id, { kind: 'approved' })
     return [approveShim(broker, { pid, fifo, argv: args, drop: plan.drop, run })]
   }
 

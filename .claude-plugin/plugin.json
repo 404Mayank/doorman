@@ -1,6 +1,6 @@
 {
   "name": "doorman",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Claude asks for sudo. You decide, command by command: approve each one, and type the password in a pane outside the conversation. Linux, terminal only.",
   "author": {
     "name": "Mayank",
@@ -39,6 +39,12 @@
       "type": "boolean",
       "title": "Let subagents ask for sudo",
       "description": "A subagent's or teammate's sudo, background ones included, is asked in the main session's approval dialog instead of being denied. The dialog shows its reason, which doorman doesn't check.",
+      "default": false
+    },
+    "dangerouslyAutoApprove": {
+      "type": "boolean",
+      "title": "YOLO: approve every sudo without asking (dangerous)",
+      "description": "Dangerous: Claude's commands run as root without doorman asking you, including any sudo hidden in a script. One bad command can wipe the machine. You still type the password when sudo wants one, unless it's remembered or saved. Only your Claude Code permission mode still checks commands, and bypass mode checks none.",
       "default": false
     }
   }
