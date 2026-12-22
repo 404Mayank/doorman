@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { createBroker, head, isHeld, onAnswer, onApprove, onGone, onPassword, onRunEnd, onTick } from '../hooks/broker'
+import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onTick, onUndelivered } from '../hooks/broker'
 import type { Run } from '../hooks/broker'
 import { classify } from '../hooks/classify'
 import { SUBAGENT_DENY } from '../hooks/gate'
@@ -210,6 +210,7 @@ describe('remembering the password (D15)', () => {
     const broker = typed()
     later(broker, 10)
     onRunEnd(broker, 'run:sudo id', 11)
+    onGone(broker, 20)
     onTick(broker, M)
     expect(broker.remembered).toBeUndefined()
     expect(later(broker, M)).toEqual([])
@@ -405,5 +406,111 @@ describe('the last try before pam_faillock locks', () => {
     const broker = approved()
     ask(broker, left(3))
     expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3, left(1))).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user' }])
+  })
+})
+
+describe('what the keyring should hold (D16)', () => {
+  const ask = (broker: ReturnType<typeof createBroker>, extra: Partial<Parameters<typeof onPassword>[1]> = {}) =>
+    onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, ...extra })
+  const type = (broker: ReturnType<typeof createBroker>, password: string) => onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password }, 3)
+  // A keyring broker whose first sudo has been sent `pw`.
+  const sent = () => {
+    const { broker } = approve(createBroker({ rememberMs: Infinity }))
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    ask(broker)
+    type(broker, 'pw')
+    return broker
+  }
+  const saves = (broker: ReturnType<typeof createBroker>) => broker.keyring.filter(change => 'save' in change)
+
+  test('a password is saved once its sudo has gone, not when it is sent or the run ends', () => {
+    const broker = sent()
+    onRunEnd(broker, 'run:sudo true', 4)
+    expect(broker.keyring).toEqual([])
+    onGone(broker, 10)
+    onGone(broker, 10)
+    expect(broker.keyring).toEqual([{ save: 'pw' }])
+  })
+  test('a rejected one is forgotten and never saved, whatever becomes of the retry', () => {
+    for (const end of [
+      (broker: ReturnType<typeof createBroker>) => onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 4),
+      (broker: ReturnType<typeof createBroker>) => onTick(broker, 2 + 2 * T),
+      (broker: ReturnType<typeof createBroker>) => onRunEnd(broker, 'run:sudo true', 4),
+      () => [],
+    ]) {
+      const broker = sent()
+      ask(broker)
+      end(broker)
+      onGone(broker, 10)
+      expect(broker.keyring).toEqual([{ forget: 'pw' }])
+    }
+  })
+  test('a sudo stopped for a wrong password, the last try or a lock saves nothing', () => {
+    for (const lock of [{ kind: 'open', left: 1 }, { kind: 'locked', until: 60_000 }] as const) {
+      const broker = sent()
+      expect(ask(broker, { lock })[0]?.text.startsWith('deny')).toBe(true)
+      onGone(broker, 10)
+      expect(broker.keyring).toEqual([{ forget: 'pw' }])
+    }
+    const twice = sent()
+    ask(twice)
+    type(twice, 'worse')
+    ask(twice)
+    onGone(twice, 10)
+    expect(twice.keyring).toEqual([{ forget: 'pw' }, { forget: 'worse' }])
+  })
+  test('the retry password is saved when sudo takes it', () => {
+    const broker = sent()
+    ask(broker)
+    type(broker, 'right')
+    onGone(broker, 10)
+    expect(broker.keyring).toEqual([{ forget: 'pw' }, { save: 'right' }])
+  })
+  test('a sudo asking again after its Bash call ended still counts as a rejection', () => {
+    const broker = sent()
+    onRunEnd(broker, 'run:sudo true', 4)
+    expect(ask(broker)[0]?.text.startsWith('deny')).toBe(true)
+    onGone(broker, 10)
+    expect(broker.keyring).toEqual([{ forget: 'pw' }])
+  })
+  test('a rejected one typed again elsewhere is still not saved for the sudo that rejected it', () => {
+    const broker = sent()
+    ask(broker)
+    broker.remembered = { password: 'pw', until: Infinity }
+    onGone(broker, 10)
+    expect(saves(broker)).toEqual([])
+  })
+  test('one that never reached its sudo is not saved', () => {
+    const broker = sent()
+    onUndelivered(broker, 'r.50')
+    onGone(broker, 10)
+    expect(broker.keyring).toEqual([])
+  })
+  test('Forget removes it, and the sudo it went to does not bring it back', () => {
+    const broker = sent()
+    onForget(broker)
+    onGone(broker, 10)
+    expect(broker.keyring).toEqual([{ forget: 'pw' }])
+    expect(broker.remembered).toBeUndefined()
+    expect(broker.verdicts.get('run:sudo true')).toEqual({ kind: 'approved' })
+  })
+  test('one the keyring already had is not written back', () => {
+    const { broker } = approve(createBroker({ rememberMs: Infinity }))
+    onSaved(broker, 'pw', 0)
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    ask(broker)
+    onGone(broker, 10)
+    expect(broker.keyring).toEqual([])
+  })
+  test('a saved password lasts the session and never replaces a typed one', () => {
+    const broker = createBroker({ rememberMs: Infinity })
+    onSaved(broker, 'saved', 0)
+    onTick(broker, 1e15)
+    expect(isHeld(broker, 1e15)).toBe(true)
+    onSaved(broker, 'other', 1)
+    expect(broker.remembered?.password).toBe('saved')
+    approve(broker)
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    expect(ask(broker, { lock: { kind: 'open', left: 1 } })).toEqual([])
   })
 })

@@ -10,7 +10,7 @@ Claude's Bash commands and every hook run as the user. Anything a hook can read,
 
 The Claude Code sandbox can't hide the password either. Commands that start with `sudo` always stay inside the sandbox, and sudo can't elevate from inside it. The sandbox isn't configured on the dev machine.
 
-So nothing that stores a password is a security boundary. By default doorman holds the password in memory only (D15). Opt-in remembering across sessions (D16) stores it where Claude can read it, and the user is warned. doorman is a consent and convenience system, not a lock.
+So nothing that stores a password is a security boundary. By default doorman holds the password in memory only (D15). With `rememberAcrossSessions` on (D16) it is also saved in the keyring, where `secret-tool lookup` gives it to Claude while the keyring is unlocked; the option's description says so. doorman is a consent and convenience system, not a lock.
 
 Residual risks:
 - Any program running as the user can open the pane and receive what is typed, or fake a prompt. The verified asker line helps, but a program timed to imitate sudo can still spoof it.
@@ -33,6 +33,7 @@ Residual risks:
 | Listener | `bin/doorman-listen` | Owns the request FIFO and prints each request for the mod |
 | Reply writer, holder scan | `bin/doorman-reply`, `bin/doorman-holders` | Write a reply into a requester's FIFO; list who holds a FIFO before a password goes out (D30) |
 | Lockout check | `hooks/faillock.ts` | pam_faillock's lock state from `faillock.conf` and `faillock --user` |
+| Keyring | `hooks/keyring.ts`, run by `hooks/register.ts` | `secret-tool` arguments, and what a lookup's result means (§ Password) |
 | Broker | `hooks/broker.ts` | Pure state: per-run decisions, plans, queue, timeouts |
 | Prompts | `hooks/pane.tsx`, `askApproval` in `hooks/register.ts` | The approval question in Claude Code's dialog; the password pane and band |
 
@@ -51,9 +52,11 @@ Residual risks:
    - the local zone (`date +%z`), for the approval question's answer-by time;
    - `/etc/security/faillock.conf`;
    - `/proc/sys/kernel/yama/ptrace_scope`, where 0 or a missing file turns remembering off (D15).
+
+   With `rememberAcrossSessions` on, it then probes the keyring by looking up an entry nobody stores (`probeArgv`), so a locked keyring shouldn't raise its unlock dialog at start **(unverified on a locked keyring)**. If `secret-tool` or the service is missing, it says so once and goes on as if the option were off.
 4. Clears a prompt left in `$.state` by the module before a reload, and closes the pane.
 5. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
-6. Ticks once a second while requests wait, a password is remembered, or approved plans exist. Each tick handles timeouts and the countdown, forgets an expired password, and drops plans whose process has gone (`onGone`).
+6. Ticks once a second while requests wait, a remembered password can expire, approved plans exist, or a sudo that was sent a password is still running. Each tick handles timeouts and the countdown, forgets an expired password, and reports processes that have gone (`onGone`).
 7. Adds no system-prompt note (D12).
 
 ## Request protocol
@@ -156,7 +159,7 @@ The broker sends a password only when the request passes § Verification. Where 
 - typed in the password pane when sudo asks;
 - held for the current run, once it was typed for an earlier sudo in it (the run's verdict keeps it);
 - held in memory for `rememberMinutes` (D15);
-- or, opted in, from cross-session storage (D16).
+- or, with `rememberAcrossSessions` on, read from the keyring (§ Saved password).
 
 Approval holds no password. If sudo then asks and none is held, the password pane opens (D26). A NOPASSWD command never asks.
 
@@ -181,7 +184,28 @@ With `deny = 1` in `faillock.conf` every try is the last, so remembering has no 
 - A render that lands after newer keystrokes could redraw fewer cells, and the next change would then drop the characters in between **(unverified: depends on how the engine reconciles `value`)**.
 - The same-user race in § Verification's residual. An open item would tell Claude, through the mod's system prompt, never to touch doorman's FIFOs; that needs D12 revisited (DOCS.md, open checks).
 
-**Other plugins:** the password crosses `$.process.run`'s stdin and the pane's `ui.input`, and both are events another installed plugin can hook (gotchas § Mod API).
+**Other plugins:** the password crosses `$.process.run`'s stdin and stdout (the saved password's lookup) and the pane's `ui.input`, which are events another installed plugin can hook (gotchas § Mod API).
+
+### Saved password (D16)
+
+On with `rememberAcrossSessions`, once the start probe finds the keyring (§ Session start).
+
+- **Entry:** attributes `application doorman user <user>`. The password goes in on `secret-tool store`'s stdin with no newline, never in argv, `$.state` or a message. `lookup` prints the exact bytes; a missing entry is exit 1 with empty stderr, no Secret Service is exit 1 with a message, and `store` overwrites (checked on gnome-keyring, 2026-12-22).
+- **Held for the session:** while the option is on, `rememberMinutes` and the `ptrace_scope` rule don't apply, because the keyring already exposes the password.
+- **Load:** a verified shim request that would authenticate looks the entry up when nothing is held, before it is queued, so the question can say "Password: remembered.". Requests arriving together share one lookup. It runs once a session, and again only after doorman has forgotten a password. A shim that has gone by the time the lookup ends is dropped unasked.
+- **Save only what sudo accepted.** A password counts as accepted when the sudo it was sent to has gone without asking again (`onGone`), and it is still the remembered one. The end of the Bash call doesn't count, since sudo can outlive it. These are never saved:
+  - one the same sudo asked again after, whatever became of the retry (asked, timed out, cancelled, the run ended, twice wrong, last try, locked, unverified);
+  - one since forgotten, rejected by another sudo, or replaced by a newer one;
+  - one that wasn't delivered (another FIFO holder, or `doorman-reply` failed);
+  - one whose sudo goes while `faillock` has a failure on record. With `passwd_tries=1`, or a sudo killed before PAM answered, a wrong password ends sudo without a second ask. It is saved after a later sudo takes it.
+- **The first save,** into no entry, says so and gives the `secret-tool clear` command. An entry read from the keyring is never written back, so one removed by another session stays removed.
+- **Forget:** a rejected password, Forget password, and "Approve, type password again" drop every held copy (`forget` in `hooks/broker.ts`) and remove the entry, but only while it holds that password, since another session may have saved a newer one. A failed removal is reported with the command to run.
+- **Failures** never block an approval: each `secret-tool` call has a timeout (half the prompt timeout, at most 30 s, since a locked keyring can show its own unlock dialog), and calls run one at a time (`queueKeyring`).
+- **Turning the option off** leaves the entry in the keyring.
+
+**Residuals:**
+- Where `faillock` can't be read, a wrong password taken by a sudo that never asks again is saved. The next session sends it once.
+- A locked keyring can raise its dialog again at a save, even after it was dismissed at the lookup **(unverified)**.
 
 ## Prompts (`hooks/pane.tsx`)
 
@@ -236,7 +260,7 @@ Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register
 |:---|:---|:---|
 | `timeoutSeconds` | 90 | Prompt timeout. `DOORMAN_WAIT` follows it: twice that, plus 15 s |
 | `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run. Off whatever the value when `/proc/sys/kernel/yama/ptrace_scope` is 0 or missing (D15) |
-| `rememberAcrossSessions` | off | Not built yet (D16): store the password across sessions in the Secret Service keyring (`secret-tool`); turning it on shows the warning, and it reports unavailable without a keyring |
+| `rememberAcrossSessions` | off | Save the password in the Secret Service keyring with `secret-tool` (§ Saved password). The description carries the warning |
 
 A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped. Later: `allowSubagents` (default off).
 

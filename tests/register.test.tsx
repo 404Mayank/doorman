@@ -29,6 +29,21 @@ type World = {
   holders?: string
   /** Pids doorman sent `kill -KILL`. */
   killed?: number[]
+  /** The keyring's saved password. */
+  saved?: string
+  /** How secret-tool fails, when it does. */
+  keyringFault?: 'not installed' | 'no service' | 'lookup hangs'
+  /** Each secret-tool call: its verb, then `probe` for the start check. */
+  secrets: string[]
+  /** What doorman told the user. */
+  logs: string[]
+  /** Makes writing a password reply fail. */
+  isDeliveryBroken?: boolean
+  clock?: ReturnType<typeof mock.clock>
+  /** Runs as the saved password is looked up. */
+  onLookup?: () => void
+  /** Runs as each question is asked. */
+  onAsk?: () => void
 }
 
 const FAILLOCK_HEADER = 'zyrus:\nWhen                Type  Source                                           Valid\n'
@@ -43,11 +58,14 @@ const settle = async ($: Parameters<TestBody>[0]) => {
 
 // What every test's engine answers alike: env, the processes doorman runs, the dialog and the pane.
 const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: string, text: string) => void = () => undefined) => {
-  mock.clock(on)
+  world.clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' } as Record<string, string>)[e.name] }))
   on('env.set', () => ({ value: {} }))
-  on('ui.log', () => ({ value: undefined }))
+  on('ui.log', (_, e) => {
+    world.logs.push(e.text)
+    return { value: undefined }
+  })
   on('prompt.submit', (_, e) => ({ text: e.text }))
   // The engine's own drawing of the question dialog.
   on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 0 }))
@@ -63,17 +81,33 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     }
     // By default only the helper, whose pid names its FIFO.
     if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? `${/r\.(\d+)\./.exec(e.argv[1] ?? '')?.[1]}\n`)
+    if (e.argv[0] === 'secret-tool') {
+      const [, verb = ''] = e.argv
+      world.secrets.push(e.argv.includes('doorman-probe') ? 'probe' : verb)
+      // The password never goes in argv.
+      expect(e.argv.join(' ')).not.toContain(e.init?.stdin ?? '\0')
+      if (world.keyringFault === 'not installed') throw new Error('ENOENT secret-tool')
+      if (world.keyringFault === 'no service') return { value: { exitCode: 1, stdout: '', stderr: 'secret-tool: Could not connect', isStdoutTruncated: false, isStderrTruncated: false } }
+      if (world.keyringFault === 'lookup hangs' && verb === 'lookup' && !e.argv.includes('doorman-probe')) throw new Error('timed out')
+      if (e.argv.includes('doorman-probe')) return ran('', 1)
+      if (verb === 'lookup') world.onLookup?.()
+      if (verb === 'store') world.saved = e.init?.stdin
+      else if (world.saved === undefined) return ran('', 1)
+      else if (verb === 'clear') world.saved = undefined
+      return ran(verb === 'lookup' ? (world.saved ?? '') : '')
+    }
     const fifo = e.argv[1] ?? ''
     const text = e.init?.stdin ?? ''
     world.replies.push({ fifo, text, ...(e.argv[2] === undefined ? {} : { via: e.argv[2] }) })
     onReply(fifo, text)
-    return ran('')
+    return ran('', world.isDeliveryBroken && text.startsWith('ok\n') ? 1 : 0)
   })
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     const questions = e.questions
     const [first] = questions
     const question = first?.question ?? ''
     world.asked.push({ question, options: (first?.options ?? []).map(option => option.label) })
+    world.onAsk?.()
     return { result: { questions, answers: { [question]: world.answers.shift() ?? DENY } } }
   })
   on('fs.list', () => ({ value: [{ name: '4', kind: 'other', size: 0, mtimeMs: 0, isLink: true }] }))
@@ -81,7 +115,7 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   on('ui.close', () => ({ value: undefined }))
 }
 
-const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], root: '', answers: [], asked: [], ...extra })
+const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], root: '', answers: [], asked: [], secrets: [], logs: [], ...extra })
 
 // One request from pid 10, whose cmdline the test gives.
 const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World) => {
@@ -166,7 +200,7 @@ describe('approval in the question dialog', () => {
 
 // A scripted listener for whole requests: each shim pid execs into the real sudo once
 // it's answered `exec`, and its askpass helper (pid + 40) then asks for the password.
-type Flow = World & { execed: Set<number>; wake?: () => void }
+type Flow = World & { execed: Set<number>; gone: Set<number>; wake?: () => void }
 const SUDOS: Record<number, string> = { 10: 'true', 11: 'id' }
 
 const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => {
@@ -200,17 +234,18 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
       files[`/proc/${pid + 40}/cmdline`] = `/bin/sh\0${world.root}/bin/doorman-askpass\0[sudo] password: \0`
       files[`/proc/${pid + 40}/status`] = `Name:\tsh\nPPid:\t${pid}\nUid:\t1000\t1000\t1000\t1000\n`
     }
-    const text = files[e.path]
+    const text = world.gone.has(Number(/^\/proc\/(\d+)\//.exec(e.path)?.[1])) ? undefined : files[e.path]
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
   })
   on('fs.stat', (_, e) => {
     const pid = /^\/proc\/(\d+)\//.exec(e.path)?.[1] ?? ''
+    if (world.gone.has(Number(pid))) throw new Error(`ENOENT ${e.path}`)
     return { value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true, realPath: `${DIR}/r.${pid}.7` } }
   })
 }
 
-const flowWorld = (extra: Partial<Flow> = {}): Flow => ({ ...newWorld(), execed: new Set(), ...extra })
+const flowWorld = (extra: Partial<Flow> = {}): Flow => ({ ...newWorld(), execed: new Set(), gone: new Set(), ...extra })
 const replyTo = (world: Flow, pid: number) => world.replies.filter(reply => reply.fifo === `${DIR}/r.${pid}.7`).map(reply => reply.text)
 const ONE = ['approve 10 r.10.7', 'wait', 'password 50 r.50.7']
 const TWO = [...ONE, 'wait', 'approve 11 r.11.7', 'wait', 'password 51 r.51.7']
@@ -476,5 +511,152 @@ describe('the question resists a crafted command', () => {
     const question = approveQuestion(view, 0, 0)
     expect(question.split('\n').filter(line => line.startsWith('Password'))).toEqual(['Password, if sudo asks: type it at the computer.'])
     expect(askedPromptId(question)).toBe(7)
+  })
+})
+
+describe('the saved password (rememberAcrossSessions)', () => {
+  const on_ = { options: { rememberAcrossSessions: true } }
+  // The tick that finds `pid` gone, and the keyring work it starts.
+  const end = async ($: Parameters<TestBody>[0], world: Flow, pid: number) => {
+    world.gone.add(pid)
+    await world.clock?.advance(1000)
+    await settle($)
+  }
+
+  test('off, secret-tool is never run', async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE], saved: 'saved' })
+    await asked($, on, world)
+    await typePassword($, 'pw')
+    await end($, world, 10)
+    expect(world.secrets).toEqual([])
+    expect(world.saved).toBe('saved')
+  })
+
+  test('a typed password is saved only once its sudo has gone, and the first save says so', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE] })
+    await asked($, on, world)
+    await typePassword($, 'pw')
+    await world.clock?.advance(1000)
+    await settle($)
+    expect(world.saved).toBeUndefined()
+    await end($, world, 10)
+    expect(world.saved).toBe('pw')
+    expect(world.logs.join('\n')).toContain('secret-tool clear application doorman user zyrus')
+    expect(world.logs.join('\n')).not.toContain('pw')
+  })
+
+  test('the saved one is offered and sent, with no pane, whatever ptrace_scope says', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE], saved: 'saved', ptraceScope: '0\n' })
+    await asked($, on, world)
+    expect(world.asked[0]?.question).toContain('Password: remembered.')
+    expect(replyTo(world, 50)).toEqual(['ok\nsaved\n'])
+    await end($, world, 10)
+    expect(world.secrets).not.toContain('store')
+  })
+
+  test('two requests at once look it up once', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE, APPROVE] })
+    await asked($, on, world, ['approve 10 r.10.7', 'approve 11 r.11.7'])
+    await settle($)
+    expect(world.asked).toHaveLength(2)
+    expect(world.secrets).toEqual(['probe', 'lookup'])
+  })
+
+  test('a shim that died while the lookup waited is not asked about', on_, async ($, on) => {
+    const world = flowWorld()
+    world.onLookup = () => world.gone.add(10)
+    await asked($, on, world, ['approve 10 r.10.7'])
+    expect(world.asked).toEqual([])
+  })
+
+  test('a rejected saved password is removed', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE], saved: 'old' })
+    await asked($, on, world, [...ONE, 'wait', 'password 50 r.50.7'])
+    await settle($)
+    expect(world.saved).toBeUndefined()
+    await typePassword($, 'new')
+    await end($, world, 10)
+    expect(world.saved).toBe('new')
+  })
+
+  test("one another session saved since is left alone", on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE, RETYPE], saved: 'old' })
+    // Saved by another session while the second question is up.
+    world.onAsk = () => {
+      if (world.asked.length === 2) world.saved = 'newer'
+    }
+    await asked($, on, world, TWO)
+    await settle($)
+    await settle($)
+    expect(world.saved).toBe('newer')
+    expect(world.secrets).not.toContain('clear')
+  })
+
+  test('Approve, type password again removes the saved one', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE, RETYPE], saved: 'old' })
+    await asked($, on, world, TWO)
+    await settle($)
+    expect(world.saved).toBeUndefined()
+    expect(replyTo(world, 51)).toEqual([])
+  })
+
+  test('Forget password removes the saved one, and its sudo does not save it again', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE, APPROVE] })
+    // The second password prompt is queued before anything is remembered, so its pane has the button.
+    await asked($, on, world, ['approve 10 r.10.7', 'wait', 'approve 11 r.11.7', 'wait', 'password 50 r.50.7', 'password 51 r.51.7'])
+    await typePassword($, 'pw')
+    world.saved = 'pw'
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'forget' })
+    await ui.unmount()
+    await settle($)
+    expect(world.saved).toBeUndefined()
+    await end($, world, 10)
+    expect(world.saved).toBeUndefined()
+  })
+
+  test('a password that was not delivered is not saved', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE], isDeliveryBroken: true })
+    await asked($, on, world)
+    await typePassword($, 'pw')
+    await end($, world, 10)
+    expect(world.saved).toBeUndefined()
+  })
+
+  test('one refused for another FIFO holder is not saved', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE], holders: '50\n77\n' })
+    await asked($, on, world)
+    await typePassword($, 'pw')
+    await end($, world, 10)
+    expect(world.saved).toBeUndefined()
+  })
+
+  test('with a failure on record when its sudo goes, it is not saved', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE] })
+    await asked($, on, world)
+    await typePassword($, 'pw')
+    world.faillock = FAILLOCK_HEADER + LOCKED_ROW
+    await end($, world, 10)
+    expect(world.saved).toBeUndefined()
+  })
+
+  for (const keyringFault of ['not installed', 'no service'] as const) {
+    test(`secret-tool ${keyringFault}: said once, and doorman goes on as if the option were off`, on_, async ($, on) => {
+      const world = flowWorld({ answers: [APPROVE, APPROVE], keyringFault, ptraceScope: '0\n' })
+      await asked($, on, world, TWO)
+      await typePassword($, 'pw')
+      await settle($)
+      expect(world.logs.filter(line => line.includes('rememberAcrossSessions'))).toHaveLength(1)
+      expect(world.secrets).toEqual(['probe'])
+      expect(replyTo(world, 51)).toEqual([])
+    })
+  }
+
+  test('a lookup that fails or times out leaves the approval as it was', on_, async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE], keyringFault: 'lookup hangs' })
+    await asked($, on, world)
+    expect(world.asked[0]?.question).toContain('type it at the computer')
+    await typePassword($, 'pw')
+    expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
   })
 })

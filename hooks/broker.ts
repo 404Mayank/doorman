@@ -35,6 +35,9 @@ type Queued = Prompt & { fifo: string; drop: number[]; timeoutMs: number; isAske
 
 type Verdict = { kind: 'approved'; password?: string } | { kind: 'denied'; note: string }
 
+/** What the saved entry should now do: take a password sudo accepted, or lose one if it holds it. */
+export type KeyringChange = { save: string } | { forget: string }
+
 export type Broker = {
   /** How long a typed password is remembered across runs (D15); 0 = only for its run. */
   rememberMs: number
@@ -44,9 +47,12 @@ export type Broker = {
   plans: Map<number, { kept: string[]; run?: Run }>
   /** Passwords held for an approved shim pid, until it's sent or its run ends. */
   passwords: Map<number, string>
-  /** What was last sent to each sudo pid, and how many times; another request from it means that was wrong. */
-  sent: Map<number, { count: number; password: string }>
-  remembered?: { password: string; until: number }
+  /** What was last sent to each sudo pid, and how many times; another request from it means that was wrong. Kept until the process has gone. */
+  sent: Map<number, { count: number; password: string; fifo: string; isRejected?: boolean }>
+  /** `until` is Infinity when the keyring holds passwords too (register sets rememberMs so). `isSaved`: the keyring has had it, so it isn't written again. */
+  remembered?: { password: string; until: number; isSaved?: boolean }
+  /** For register to perform, in order; it drops them when the keyring is off. */
+  keyring: KeyringChange[]
   queue: Queued[]
   nextId: number
 }
@@ -57,6 +63,7 @@ export const createBroker = (options: { rememberMs?: number } = {}): Broker => (
   plans: new Map(),
   passwords: new Map(),
   sent: new Map(),
+  keyring: [],
   queue: [],
   nextId: 1,
 })
@@ -88,26 +95,44 @@ const promote = (broker: Broker, now: number) => {
 
 export const isHeld = (broker: Broker, now: number) => broker.remembered !== undefined && broker.remembered.until > now
 
-/** The person's Forget press: the remembered password goes now, not when its window ends. */
-export const onForget = (broker: Broker) => {
-  broker.remembered = undefined
-}
-
 const remember = (broker: Broker, password: string, now: number) => {
   if (broker.rememberMs > 0) broker.remembered = { password, until: now + broker.rememberMs }
 }
 
 const sendPassword = (broker: Broker, to: { pid: number; fifo: string; sudoPid: number }, password: string): Reply => {
   broker.passwords.delete(to.sudoPid)
-  broker.sent.set(to.sudoPid, { count: (broker.sent.get(to.sudoPid)?.count ?? 0) + 1, password })
+  broker.sent.set(to.sudoPid, { count: (broker.sent.get(to.sudoPid)?.count ?? 0) + 1, password, fifo: to.fifo })
   return { fifo: to.fifo, text: `ok\n${password}`, pid: to.pid }
 }
 
-// sudo rejected `wrong`, so no held copy of it is sent again: other sudos approved with it included.
-const forgetWrong = (broker: Broker, wrong: string) => {
-  for (const [pid, password] of broker.passwords) if (password === wrong) broker.passwords.delete(pid)
-  for (const [runId, verdict] of broker.verdicts) if (verdict.kind === 'approved' && verdict.password === wrong) broker.verdicts.set(runId, { kind: 'approved' })
-  if (broker.remembered?.password === wrong) broker.remembered = undefined
+// No held copy of it is sent again, other sudos approved with it included, and the saved one goes.
+const forget = (broker: Broker, password: string) => {
+  for (const [pid, held] of broker.passwords) if (held === password) broker.passwords.delete(pid)
+  for (const [runId, verdict] of broker.verdicts) if (verdict.kind === 'approved' && verdict.password === password) broker.verdicts.set(runId, { kind: 'approved' })
+  if (broker.remembered?.password === password) broker.remembered = undefined
+  broker.keyring.push({ forget: password })
+}
+
+/** The person's Forget press: the remembered password goes now, not when its window ends. */
+export const onForget = (broker: Broker) => {
+  if (broker.remembered !== undefined) forget(broker, broker.remembered.password)
+}
+
+/** The keyring has this password. */
+export const onStored = (broker: Broker, password: string) => {
+  if (broker.remembered?.password === password) broker.remembered.isSaved = true
+}
+
+/** The password read from the keyring; one typed in the meantime stays. */
+export const onSaved = (broker: Broker, password: string, now: number) => {
+  if (broker.remembered !== undefined) return
+  remember(broker, password, now)
+  onStored(broker, password)
+}
+
+/** The password for this reply didn't reach its sudo, so sudo can't have accepted it. */
+export const onUndelivered = (broker: Broker, fifo: string) => {
+  for (const [pid, sent] of broker.sent) if (sent.fifo === fifo) broker.sent.delete(pid)
 }
 
 const keptArgs = (args: readonly string[], drop: readonly number[]) => args.filter((_, index) => !drop.includes(index))
@@ -212,15 +237,18 @@ export const onPassword = (
   request: { pid: number; fifo: string; sudoPid: number; sudoArgs: string[]; isRealSudo: boolean; holdsFifo: boolean; now: number; timeoutMs: number; lock?: Lock },
 ): Reply[] => {
   const { pid, fifo, sudoPid, sudoArgs, isRealSudo, holdsFifo, now, timeoutMs, lock } = request
+  // A real sudo asking again rejected what it was sent, whatever else is wrong with this request.
+  const last = broker.sent.get(sudoPid)
+  if (last !== undefined && isRealSudo) {
+    last.isRejected = true
+    forget(broker, last.password)
+  }
   const plan = broker.plans.get(sudoPid)
   const expected = plan === undefined ? undefined : ['-A', '-k', ...plan.kept]
   const isPlanned = plan !== undefined && expected !== undefined && expected.length === sudoArgs.length && expected.every((word, index) => word === sudoArgs[index])
   if (!isRealSudo || !holdsFifo || !isPlanned) return [deny(fifo, NOT_VERIFIED)]
 
-  // Asking again means sudo rejected the last one: forget it before any return below.
-  const last = broker.sent.get(sudoPid)
   const isRetry = last !== undefined
-  if (isRetry) forgetWrong(broker, last.password)
   // One retry at most: each wrong try is a faillock strike (D29).
   if ((last?.count ?? 0) >= 2) return [deny(fifo, TWICE_WRONG)]
   if (lock?.kind === 'locked') return [deny(fifo, lockedNote(lock.until, now))]
@@ -248,8 +276,14 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
   return replies
 }
 
-/** The process `pid` has gone: an unmatched request has no run end to clear it. */
+/** The process `pid` has gone. A Bash call can end while its sudo runs on, and an unmatched request has no run end. */
 export const onGone = (broker: Broker, pid: number) => {
+  // The one way a password counts as accepted: its sudo ended without asking again, and it
+  // is still the remembered one (not since forgotten, rejected elsewhere or replaced). One
+  // the keyring already had isn't written back: another session may have removed it since.
+  const sent = broker.sent.get(pid)
+  const held = broker.remembered
+  if (sent !== undefined && !sent.isRejected && held?.password === sent.password && !held.isSaved) broker.keyring.push({ save: sent.password })
   broker.plans.delete(pid)
   broker.passwords.delete(pid)
   broker.sent.delete(pid)
@@ -263,7 +297,6 @@ export const onRunEnd = (broker: Broker, runId: string, now: number): Reply[] =>
     if (plan.run?.id !== runId) continue
     broker.plans.delete(pid)
     broker.passwords.delete(pid)
-    broker.sent.delete(pid)
   }
   promote(broker, now)
   return replies

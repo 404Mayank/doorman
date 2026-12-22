@@ -18,6 +18,12 @@
       "title": "Remember the password (minutes)",
       "description": "How long a typed password is kept in memory, so approving needs one press. 0 asks every time. It's never written to disk. A change reloads doorman, which drops any waiting request and the remembered password.",
       "default": 5
+    },
+    "rememberAcrossSessions": {
+      "type": "boolean",
+      "title": "Save the password in the keyring",
+      "description": "Keeps the sudo password in your desktop keyring (needs secret-tool), so later sessions only need Approve. Warning: Claude can read the saved password while the keyring is unlocked. Turning this off doesn't delete it: run `secret-tool clear application doorman user <your user name>`.",
+      "default": false
     }
   }
 }

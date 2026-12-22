@@ -1,16 +1,18 @@
 import { atom, update } from 'claude-code'
 import type { ProcessRunInit, Register } from 'claude-code'
 
-import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onTick } from './broker'
+import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUndelivered } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
 import { isLastTry, lockState, parseFaillock, parseFaillockConf } from './faillock'
 import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
+import { clearArgv, lookupArgv, probeArgv, readLookup, storeArgv } from './keyring'
 import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { matchRun } from './runs'
+import { planShim } from './shim-plan'
 import type { PromptView } from '../types'
 
 const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/
@@ -23,7 +25,7 @@ const placedState = atom({ plugin: 'doorman', key: 'isPlaced' } as const, false)
 // What the machinery needs from the engine, as closures session.start builds over its
 // `$` (the engine wants `$` spelled at each call site, never passed around).
 type Io = {
-  run: (argv: readonly string[], init?: ProcessRunInit) => Promise<{ exitCode: number; stdout: string }>
+  run: (argv: readonly string[], init?: ProcessRunInit) => Promise<{ exitCode: number; stdout: string; stderr: string }>
   read: (path: string) => Promise<string>
   fdTargets: (pid: number) => Promise<string[]>
   now: () => Promise<number>
@@ -43,6 +45,12 @@ let timeoutMs = 90_000
 let io: Io | undefined
 let context: { root: string; dir: string; claudePid: number } | undefined
 let account: { user: string; conf: FaillockConf } | undefined
+// Set when the rememberAcrossSessions option is on and the keyring answered at session start.
+let isKeyring = false
+// secret-tool calls run one after another, in the order the broker asked for them.
+let keyringWork: Promise<void> = Promise.resolve()
+// The saved password's lookup: once, and again only after doorman forgets one.
+let savedLookup: Promise<void> | undefined
 // The local clock's offset from UTC, for the time the approval question gives (`date +%z`).
 let utcOffsetMs = 0
 // A verified shim request from a matched run proves a bare `sudo` reaches the shim.
@@ -79,6 +87,60 @@ const stopAsker = async (helper: number) => {
   if ((await cmdlineOf(helper))?.includes(`${context.root}/bin/doorman-askpass`)) await io.run(['kill', '-KILL', String(helper)]).catch(() => undefined)
 }
 
+// A locked keyring can hold a call open with its own unlock dialog, so each is bounded.
+const secretTool = async (argv: readonly string[], stdin?: string) =>
+  io?.run(argv, { ...(stdin === undefined ? {} : { stdin }), timeoutMs: Math.min(30_000, timeoutMs / 2) }).catch(() => undefined)
+
+const queueKeyring = (work: () => Promise<void>) => {
+  keyringWork = keyringWork.then(work).catch(error => io?.log(`a keyring step failed: ${String(error)}`))
+  return keyringWork
+}
+
+const loadSaved = () =>
+  (savedLookup ??= queueKeyring(async () => {
+    if (account === undefined || io === undefined) return
+    const saved = readLookup(await secretTool(lookupArgv(account.user)))
+    if (saved.kind === 'found') onSaved(broker, saved.password, await io.now())
+    else if (saved.kind === 'unavailable') io.warn("the saved password couldn't be read from the keyring.")
+  }))
+
+const save = async (password: string) => {
+  if (account === undefined || io === undefined) return
+  const { user, conf } = account
+  // With `passwd_tries=1`, or a sudo killed before PAM answered, a wrong password ends sudo
+  // without a second ask. Where that could lock the account, pam_faillock has recorded it.
+  const lock = await lockNow(await io.now())
+  if (lock?.kind === 'locked' || (lock?.left !== undefined && lock.left < conf.deny)) return
+  const saved = readLookup(await secretTool(lookupArgv(user)))
+  if (saved.kind === 'unavailable') return
+  if (saved.kind === 'found' && saved.password === password) return onStored(broker, password)
+  if ((await secretTool(storeArgv(user), password))?.exitCode !== 0) return io.warn("the password couldn't be saved in the keyring.")
+  onStored(broker, password)
+  if (saved.kind === 'missing') io.warn(`your sudo password is now saved in the keyring, where Claude can read it while the keyring is unlocked. Remove it with "Approve, type password again", or: ${clearArgv(user).join(' ')}`)
+}
+
+// Removes the saved entry only while it holds `password`: another session may have saved a newer one.
+const removeSaved = async (password: string) => {
+  if (account === undefined || io === undefined) return
+  const { user } = account
+  const saved = readLookup(await secretTool(lookupArgv(user)))
+  const failed = `the saved password couldn't be removed from the keyring. Run: ${clearArgv(user).join(' ')}`
+  if (saved.kind === 'unavailable') return io.warn(failed)
+  if (saved.kind === 'found' && saved.password === password && (await secretTool(clearArgv(user)))?.exitCode !== 0) io.warn(failed)
+}
+
+const syncKeyring = () => {
+  for (const change of broker.keyring.splice(0)) {
+    if (!isKeyring) continue
+    if ('save' in change) void queueKeyring(() => save(change.save))
+    else {
+      // The entry may now be another session's newer password: look again when one is needed.
+      savedLookup = undefined
+      void queueKeyring(() => removeSaved(change.forget))
+    }
+  }
+}
+
 const send = async (replies: readonly Reply[]) => {
   if (io === undefined || context === undefined) return
   const { run, warn } = io
@@ -92,9 +154,11 @@ const send = async (replies: readonly Reply[]) => {
     }
     const other = await otherHolder(one.fifo, one.pid)
     if (other === undefined) {
-      await reply(one.fifo, one.text, one.pid)
+      if ((await reply(one.fifo, one.text, one.pid))?.exitCode !== 0) onUndelivered(broker, one.fifo)
       continue
     }
+    // Before the deny: it makes the helper kill sudo, which must not read as acceptance.
+    onUndelivered(broker, one.fifo)
     warn(`another process could read the password, so it wasn't sent: ${other}.`)
     await reply(one.fifo, `deny\ndoorman: another process held the password channel open (${other}), so the password was not sent.`, one.pid)
     await stopAsker(one.pid)
@@ -112,6 +176,7 @@ const lockNow = async (now: number): Promise<Lock | undefined> => {
 
 const syncUi = async () => {
   if (io === undefined) return
+  syncKeyring()
   const prompt = head(broker)
   const now = await io.now()
   const lock = prompt?.lock
@@ -189,6 +254,12 @@ const handleRequest = async (line: string) => {
   if (type === 'approve') {
     const at = cmdline?.indexOf(`${root}/bin/sudo`) ?? -1
     if (cmdline === undefined || at < 0 || !isHolding) return refuse('doorman: this request did not come from the doorman sudo shim.')
+    // So the question can say a password is remembered. Not for what never authenticates.
+    if (isKeyring && broker.remembered === undefined && planShim(cmdline.slice(at + 1)).kind === 'approve') {
+      await loadSaved()
+      // An unlock dialog can outlast the shim: don't ask for a request that has gone.
+      if (!(await io.fdTargets(pid)).includes(fifo)) return
+    }
     const top = await topShell(pid, claudePid, read)
     const topCmdline = top === undefined ? undefined : await cmdlineOf(top)
     const calls = [...running].map(([id, call]) => ({ id, command: call.command }))
@@ -220,6 +291,8 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
 export const register: Register = (on, options) => {
   timeoutMs = Number(options.timeoutSeconds) * 1000
   broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000 })
+  isKeyring = false
+  savedLookup = undefined
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -240,6 +313,13 @@ export const register: Register = (on, options) => {
     // Remembering needs ptrace_scope >= 1, so Claude's Bash can't read the mod's memory (D15).
     const ptraceScope = await $.fs.read('/proc/sys/kernel/yama/ptrace_scope').then(String, () => '0')
     if (ptraceScope.trim() === '0') broker.rememberMs = 0
+    if (options.rememberAcrossSessions === true && user !== '') {
+      const probe = await $.process.run(probeArgv(user), { timeoutMs: 5000 }).catch(() => undefined)
+      isKeyring = readLookup(probe).kind !== 'unavailable'
+      // The keyring already exposes the password, so it's held for the session, whatever ptrace_scope says.
+      if (isKeyring) broker.rememberMs = Infinity
+      else $.ui.log("rememberAcrossSessions is on, but secret-tool or its keyring service isn't available, so no password is saved.")
+    }
     io = {
       run: (argv, init) => $.process.run(argv, init),
       read: async path => String(await $.fs.read(path)),
@@ -300,10 +380,12 @@ export const register: Register = (on, options) => {
     })()
 
     $.clock.every(1000, () => {
-      if (broker.queue.length === 0 && broker.remembered === undefined && broker.plans.size === 0) return
+      // A password held for the session alone needs no tick.
+      const isExpiring = broker.remembered !== undefined && broker.remembered.until !== Infinity
+      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0) return
       void (async () => {
-        // An unmatched request has no run end: drop its plan once the process has gone.
-        for (const pid of [...broker.plans.keys()]) if (io !== undefined && (await parentOf(pid, io.read)) === undefined) onGone(broker, pid)
+        // Drop what's held for a sudo once its process has gone (onGone).
+        for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys()])) if (io !== undefined && (await parentOf(pid, io.read)) === undefined) onGone(broker, pid)
         await send(onTick(broker, await $.clock.now()))
         await syncUi()
       })()
