@@ -180,6 +180,13 @@ export const forgetTyped = (keepId?: number) => {
 // The prompt the band is up for. Enter reads it before anything else, since every Enter comes past.
 let banded: PromptView | undefined
 
+// The prompt the pane last drew, its buttons from left to right, and the element its focus is on.
+let drawn: { id: number; buttons: string[]; focused?: string } | undefined
+// A prompt's focus starts on `focusKey`: a pane that opens by itself doesn't say so (docs/gotchas.md § Mod API).
+const drew = (prompt: PromptView, buttons: string[]) => {
+  drawn = { id: prompt.id, buttons, focused: drawn?.id === prompt.id ? drawn.focused : focusKey(prompt) }
+}
+
 export const registerUi = (on: On, actions: Actions) => {
   const approve = (prompt: PromptView) => {
     const password = typed.get(prompt.id) || undefined
@@ -199,11 +206,14 @@ export const registerUi = (on: On, actions: Actions) => {
     // The mobile app draws no field, though resolve may still hand out Input there (gotchas § Mod API).
     const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
     const prompt = await read($, promptState)
-    if (prompt === null || !isInPane(prompt)) return <Text dimColor>doorman isn't asking anything.</Text>
+    // Seen between an approval given here and the password its sudo asks for.
+    if (prompt === null) return <Text dimColor>Waiting for sudo…</Text>
+    if (!isInPane(prompt)) return <Text dimColor>doorman isn't asking anything.</Text>
     const now = await read($, nowState)
     const queued = prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''
     if (prompt.kind === 'approve') {
       const lines = unmatchedLines(prompt, now)
+      drew(prompt, [focusKey(prompt), `approve-${prompt.id}`, ...(prompt.isPasswordHeld ? ['forget'] : [])])
       return (
         <Box flexDirection="column">
           <Text bold>
@@ -231,6 +241,7 @@ export const registerUi = (on: On, actions: Actions) => {
     // A retry needs a new password, even while an older one is remembered.
     const takesPassword = Input !== undefined && (!prompt.isPasswordHeld || prompt.isRetry)
     const canApprove = Input !== undefined || prompt.isPasswordHeld
+    drew(prompt, [...(canApprove ? ['approve'] : []), 'deny', ...(prompt.isPasswordHeld ? ['forget'] : [])])
     const onPassword = (value: string) => {
       const next = unmask(typed.get(prompt.id) ?? '', value)
       if (next === undefined) cleared.add(prompt.id)
@@ -324,6 +335,23 @@ export const registerUi = (on: On, actions: Actions) => {
         />
       </Box>
     )
+  })
+
+  // Left and Right move between the pane's buttons. Claude Code gives a pane only Tab, Up and Down,
+  // and hands these to its own screens: Left opens the agents view.
+  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const moved = await next(e)
+    if (drawn !== undefined && !('deny' in moved)) drawn.focused = e.element
+    return moved
+  })
+  on('ui.key', { component: 'Pane', requestId: PANE, key: ['left', 'right'] }, async ($, e, next) => {
+    // In the field they move the cursor.
+    if (drawn === undefined || drawn.focused === 'password') return next(e)
+    const { buttons, focused = '' } = drawn
+    const at = buttons.indexOf(focused)
+    const to = at < 0 ? buttons[0] : buttons[at + (e.key === 'left' ? -1 : 1)]
+    if (to !== undefined) await $.ui.focus({ requestId: PANE, key: to })
+    return {}
   })
 
   // While the band is up, Enter on an empty prompt opens the pane, and does no more than that: the

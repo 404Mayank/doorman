@@ -66,6 +66,11 @@ let shown: { id: number; at: number } | undefined
 let askedPromptId: number | undefined
 // A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its pane opened is ignored.
 const SETTLE_MS = 500
+// The sudo last approved in the pane, which stays open for the password that sudo may ask for next:
+// closed, only the person could open it again in a narrow terminal. A sudo that needs none says so
+// only by ending, so not for longer than LINGER_MS.
+let lingering: { pid: number; until: number } | undefined
+const LINGER_MS = 3000
 // The last one-word prompt held back, for the password prompt then up. It may be the password.
 let heldBack: { text: string; at: number } | undefined
 
@@ -227,7 +232,10 @@ const syncUi = async () => {
     if (length > MAX_QUESTION) return refuseTooLong(view.id, length, now)
   }
   await io.setView(view, now)
-  if (inPane?.id !== shown?.id) {
+  const plan = lingering === undefined ? undefined : broker.plans.get(lingering.pid)
+  const isLingering = view === null && lingering !== undefined && now < lingering.until && plan !== undefined && !plan.hasAsked
+  if (!isLingering) lingering = undefined
+  if (inPane?.id !== shown?.id && !isLingering) {
     forgetTyped(inPane?.id)
     heldBack = undefined
     // Infinity until the pane is open, which can take a while on a slow machine.
@@ -373,6 +381,8 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
 const SHELL_TOOLS = ['Bash', 'Monitor'] as const
 
 const HOW_IT_WORKS = 'The user approved this sudo through doorman. Nothing is cached: each new sudo command asks them again, and sudo -n or sudo -v proves nothing. Use plain sudo.'
+const AUTO_APPROVED =
+  "doorman ran this sudo without asking the user, because they turned that on. So nobody has checked your sudo commands: run only what the task needs, and ask the user before anything that is hard to undo. Use plain sudo."
 const SKIPPED_DOORMAN = "That sudo didn't go through doorman. Run it as plain sudo from the Bash tool. Don't use sudo -S, and don't ask the user for their password."
 
 // What Claude reads after a foreground call's result, `text`, and the user doesn't see.
@@ -383,7 +393,7 @@ const notesAfter = (runId: string, agentId: string | undefined, text: string): s
   if (refused !== undefined && !text.includes(refused)) notes.push(refused)
   if (refused === undefined && broker.ran.has(runId) && !told.has(agentId)) {
     told.add(agentId)
-    notes.push(HOW_IT_WORKS)
+    notes.push(broker.autoApproves ? AUTO_APPROVED : HOW_IT_WORKS)
   }
   if (context !== undefined && /^sudo: .*a terminal is required to /im.test(text)) notes.push(SKIPPED_DOORMAN)
   return notes
@@ -391,7 +401,7 @@ const notesAfter = (runId: string, agentId: string | undefined, text: string): s
 
 export const register: Register = (on, options) => {
   timeoutMs = Number(options.timeoutSeconds) * 1000
-  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000, allowSubagents: options.allowSubagents === true })
+  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000, allowSubagents: options.allowSubagents === true, autoApproves: options.dangerouslyAutoApprove === true })
   isKeyring = false
   savedLookup = undefined
 
@@ -417,6 +427,7 @@ export const register: Register = (on, options) => {
     // Last: without DOORMAN_DIR the shim passes sudo through.
     const path = (await $.env.get('PATH')) ?? ''
     if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
+    if (broker.autoApproves) $.ui.log('YOLO is on: every sudo runs as root without asking you. Turn it off under /plugin, doorman, Configure options.')
     const user = (await $.process.run(['id', '-un'])).stdout.trim()
     const zone = /^([+-])(\d\d)(\d\d)$/.exec((await $.process.run(['date', '+%z'])).stdout.trim())
     if (zone !== null) utcOffsetMs = (zone[1] === '-' ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3])) * 60_000
@@ -492,7 +503,7 @@ export const register: Register = (on, options) => {
     $.clock.every(1000, () => {
       // A password held for the session alone needs no tick.
       const isExpiring = broker.remembered !== undefined && broker.remembered.until !== Infinity
-      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0 && askedInBackground().length === 0) return
+      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0 && askedInBackground().length === 0 && lingering === undefined) return
       void (async () => {
         await dropGone()
         await endBackground()
@@ -526,7 +537,8 @@ export const register: Register = (on, options) => {
       allowsSubagents: broker.allowSubagents,
       isInteractive: broker.isInteractive,
       ceiling: e.ceiling,
-      isArmed: hasSeenShim,
+      // With nobody asked, Claude Code's own review is the only one left.
+      isArmed: hasSeenShim && !broker.autoApproves,
       isShownWhole: isShownWhole(command, sudosOf(classification.found)),
     }
     const early = decideBefore(situation)
@@ -559,7 +571,12 @@ export const register: Register = (on, options) => {
   registerUi(on, {
     approve: async (promptId, password) => {
       if (io === undefined || shown?.id !== promptId) return
-      if (head(broker)?.kind === 'approve' && (await io.now()) - shown.at < SETTLE_MS) return
+      const asking = head(broker)
+      if (asking?.kind === 'approve') {
+        const now = await io.now()
+        if (now - shown.at < SETTLE_MS) return
+        lingering = { pid: asking.pid, until: now + LINGER_MS }
+      }
       await answer(promptId, { approve: true, password })
     },
     deny: promptId => answer(promptId, { deny: '' }),

@@ -127,7 +127,7 @@ The rows apply in this order.
 
 What the engine does with a background subagent's `ask` (seen live 2026-12-22, 2.1.355): in default mode its permission dialog opens in the main session, marked "from the <type> agent"; in auto mode the classifier decides. The D21 upgrade skips either, as in the main loop. Before doorman is armed (D28), a first sudo-only command gets the engine's dialog and then doorman's.
 
-A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. That can't be told apart from the Bash tool's own safety ask, which also sets none of them; D21 then overrides it as well. The strict grammar has no `$`, so the Bash tool's "a variable can't be checked" ask can't arise there. The D21 upgrade also needs doorman armed (D28), no `ceiling: 'ask'`, and a command that doorman's question is sure to show whole (`isShownWhole` in `hooks/pane.tsx`: it builds the question with its other lines at their longest, so from about 600 characters a command gets Claude Code's review too). A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
+A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. That can't be told apart from the Bash tool's own safety ask, which also sets none of them; D21 then overrides it as well. The strict grammar has no `$`, so the Bash tool's "a variable can't be checked" ask can't arise there. The D21 upgrade also needs doorman armed (D28), `dangerouslyAutoApprove` off, no `ceiling: 'ask'`, and a command that doorman's question is sure to show whole (`isShownWhole` in `hooks/pane.tsx`: it builds the question with its other lines at their longest, so from about 600 characters a command gets Claude Code's review too). A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
 
 ## Call recorder (`tool.call`, Bash and Monitor)
 
@@ -148,6 +148,7 @@ Every refusal is one line, since the scripts read one: what happened, whose deci
 - **For the rest of a refused run** a sudo gets its own wording ("the user denied another sudo in this command, so this one was not run either"), as nobody was asked about it.
 - **Beside a call's result** (D36), as `context` from the `tool.call` hook (`notesAfter` in `hooks/register.ts`), for a call that ended in the foreground. Claude reads it and the user doesn't see it. Context other hooks added is kept.
   - After the first sudo that really ran, once per session and loop: that nothing is cached and each new sudo asks. A sudo ran if it ended without wanting a password, or accepted the one it got (`ran` in `hooks/broker.ts`).
+  - With `dangerouslyAutoApprove` on, instead: that nobody was asked, to run only what the task needs, and to ask the user before anything hard to undo.
   - After a refusal: the first refused sudo's note, unless the output shows it. So `2>/dev/null` can't hide it.
   - When the output has sudo's own "a terminal is required" line: that this sudo skipped doorman, and to run plain sudo.
 
@@ -180,6 +181,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **With no person at the prompt** (`broker.isInteractive`), every request that would authenticate is denied with `NO_PERSON_DENY`. The gate already denies the strict lines.
 - **A request whose process has gone** is dropped at the next tick (`onGone`), so its dialog says it has ended.
 - **A subagent's run** is denied unless `allowSubagents` is on (D5). The broker checks this itself, since the gate sees strict lines only. The gate reads the same field (`broker.allowSubagents`). With it on, a subagent's run is asked like any other, one approval per run included.
+- **With `dangerouslyAutoApprove` on** (D37), a request that would be asked, in the dialog or the pane, is approved instead. What is refused without a question still is: a known subagent's sudo with `allowSubagents` off, a session with no person, `-S`. One that matches no call could be a subagent's, and is approved. Passwords, the lockout rules and a cancel at the password prompt work as ever.
 - **Timeouts:** the `timeoutSeconds` option (§ Options, D27), counted from a request's arrival. A request asked only after others, such as from parallel Bash calls, gets a full timeout from when it's asked, but at most twice the timeout from its arrival (`promote` in `hooks/broker.ts`, user, 2026-10-30). The requester's watchdog allows for that. A queued request doesn't time out before its turn, unless that whole time has passed: with several queued at once and nobody answering, the first two use it up, and the rest are denied unasked. Claude's Bash timeout still bounds a waiting call: when it ends the call, its requests are dismissed (run end).
 - **Run end:** when the Bash call ends (for one in the background, its shell), its prompts are dismissed and its approval, plans and run-held password dropped.
 - **Approve:** the shim gets `exec` and runs the real sudo with `-A -k`. If sudo asks for a password, § Password says where it comes from.
@@ -276,6 +278,8 @@ For an unmatched request (D35). Claude Code draws no dialog while a `!` command 
 - **Too long** is judged by the dialog's limit (`MAX_QUESTION`), and refused with the same note.
 - **When it may not fit** the seated pane, which then scrolls to its buttons and leaves the start of the command out of view, it says to press ↑ and read from the start (`mayOverflow`, which errs towards saying so).
 - **Deny, then Approve,** plus Forget password while one is remembered. The focus starts on Deny, so a stray Enter only denies. Approve does nothing in the first half second after the pane has opened (`SETTLE_MS` in `hooks/register.ts`), for keys meant for whatever had the keyboard before. Each button's key carries the request's number, so the focus can't stay on Approve from one request to the next.
+- **Left and Right** move between the buttons, here and in the password pane, and stop at the ends (user, 2026-12-22, on this pane: "tab isnt the way to go about navigating naturally"). In the password field they move the cursor. Tab, Up and Down are Claude Code's own.
+- **After Approve the pane stays open** ("Waiting for sudo…"), so in a narrow terminal the password follows with no second Enter (user, 2026-12-22: "why repeat i just pressed enter"). It closes when the sudo ends, or after 3 seconds without a password request (`LINGER_MS` in `hooks/register.ts`), so a passwordless command that runs long doesn't keep the keyboard.
 - **Covers** only that sudo.
 - **Esc** gives the keys back to the prompt; a second Esc ends a `!` command, and its request with it.
 - **From a phone** it can't be answered, since a pane doesn't show there: it times out.
@@ -317,6 +321,7 @@ Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register
 | `timeoutSeconds` | 90 | Prompt timeout. `DOORMAN_WAIT` follows it: twice that, plus 15 s |
 | `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run. Off whatever the value when `/proc/sys/kernel/yama/ptrace_scope` is 0 or missing (D15) |
 | `rememberAcrossSessions` | off | Save the password in the Secret Service keyring with `secret-tool` (§ Saved password). The description carries the warning |
+| `dangerouslyAutoApprove` | off | "YOLO": approve every sudo without asking (D37, § Approval). The title, the description and a line at each session start carry the warning |
 | `allowSubagents` | off | Ask a subagent's or teammate's sudo in the main session's dialog instead of denying it (§ Gate, § Approval dialog) |
 
 A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped.
