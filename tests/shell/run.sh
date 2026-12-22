@@ -213,6 +213,15 @@ run_cases() {
   [ "$(cat "$tmp/o")" = 'REAL [-k] [true]' ]
   check 'without DOORMAN_DIR the shim runs the real sudo unchanged' $?
 
+  # Another doorman version's shim on PATH, behind a symlink too, is not the real sudo.
+  mkdir -p "$tmp/other" "$tmp/linked"
+  cp "$bin/sudo" "$bin/doorman-askpass" "$tmp/other"
+  ln -s "$tmp/other/sudo" "$tmp/linked/sudo"
+  # (Each taking the other for it would exec back and forth for good.)
+  PATH="$bin:$tmp/linked:$tmp/other:$tmp/real:/usr/bin:/bin" DOORMAN_DIR='' timeout 5 $SH "$bin/sudo" true >"$tmp/o" 2>&1
+  [ "$(cat "$tmp/o")" = 'REAL [true]' ]
+  check 'the shim skips another doorman shim' $?
+
   # A dead listener means an immediate deny, never a fall-through.
   kill "$listener"
   wait "$listener" 2>/dev/null
