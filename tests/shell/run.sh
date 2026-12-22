@@ -1,7 +1,8 @@
 #!/bin/sh
 # Plumbing tests for bin/: the listener, the shim, the askpass helper and the reply
 # writer, with a scripted stand-in for the mod and a fake real sudo. No real sudo runs.
-# Run from the repo root: sh tests/shell/run.sh  (each case runs under `bash --posix` and `bash`).
+# Run from the repo root: sh tests/shell/run.sh  (each case runs under every sh installed:
+# bash --posix, bash and dash).
 set -u
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -141,6 +142,16 @@ run_cases() {
   status=$?
   [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && [ "$(cat "$tmp/e")" = 'doorman: no' ]
   check 'the helper fails on deny' $?
+  # Interrupted by Claude Code, it gives up at once.
+  $SH "$bin/doorman-askpass" 'prompt' >"$tmp/o" 2>"$tmp/e" &
+  helper=$!
+  IFS= read -r request <&5
+  start=$(date +%s)
+  kill -TERM "$helper"
+  wait "$helper"
+  status=$?
+  [ $status -eq 1 ] && grep -q 'the Bash command ended' "$tmp/e" && [ $(($(date +%s) - start)) -le 1 ]
+  check 'the helper gives up on TERM' $?
   # A parent named sudo that isn't root is left alone: only a real sudo is killed.
   mkdir -p "$tmp/named"
   printf '#!/bin/sh\n"$@"\necho survived\n' >"$tmp/named/sudo"
@@ -213,8 +224,8 @@ run_cases() {
   teardown
 }
 
-for SH in 'bash --posix' bash; do
-  run_cases
+for SH in 'bash --posix' bash dash; do
+  command -v "${SH%% *}" >/dev/null && run_cases
 done
 
 printf '%s cases, %s failed\n' "$cases" "$failures"

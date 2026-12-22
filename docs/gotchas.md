@@ -41,6 +41,28 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 - After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
 - From pam_faillock's source (`check_tally`, read 2026-10-30, not run): it counts valid failures within `fail_interval` of the *latest* failure, not of now, and locks while `now <= latest + unlock_time`. Once that passes, the next attempt voids every old row (`FAILLOCK_FLAG_UNLOCKED`), even though `faillock --user` still lists them as `V` until then. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file, and this machine's PAM lines pass none.
 
+- **Interrupting Claude cost a strike** (verified 2026-12-22 on Fedora and Arch): Esc or closing the terminal while the password prompt waits signals the Bash call's processes. The helper died of it, and the sudo left behind counted a failed try. So the helper traps HUP, INT and TERM, and kills its sudo as on any other failure. sudo-rs counted none even without the trap.
+
+## Ubuntu, Fedora and Arch (verified 2026-12-22, `tests/e2e/run.sh`)
+
+Ubuntu 26.10 (sudo-rs 0.2.14), Fedora 45 and Arch (sudo 1.9.17p2), Claude Code 2.1.355.
+
+- **sudo-rs behaves like sudo here.** It takes `-A`, `SUDO_ASKPASS` and `-k` with a command. While askpass waits its comm is `sudo` and its uids are `<user> 0 0 0`, though `/usr/bin/sudo` links to `/usr/lib/cargo/bin/sudo`. A failing helper stops it after one call, a wrong password brings up to 3 calls, and it dies of a `kill -KILL` sent as the user. Only its messages and the prompt it gives the helper differ.
+- **pam_faillock is on by default only on Arch.** Ubuntu and Fedora ship the binary, and `faillock --user` exits 0 with no rows, so doorman shows no tries left.
+- **A container user has no `XDG_RUNTIME_DIR`.**
+- `/bin/sh` is dash on Ubuntu and bash on Fedora and Arch.
+
+## Claude Code without an account (verified 2026-12-22, Claude Code 2.1.355)
+
+How `tests/e2e/` runs it, with no network:
+
+- `ANTHROPIC_BASE_URL` at a local server and a dummy `ANTHROPIC_API_KEY` are enough, and `--plugin-dir` mods load. `~/.claude.json` needs `hasCompletedOnboarding`, the key under `customApiKeyResponses.approved` (its last 20 characters), and `hasTrustDialogAccepted` for the project.
+- Auto mode stops at each Bash call, because its safety check needs Anthropic's server. An allow rule for `Bash` with `disableAutoMode: "disable"` avoids it and the offer to turn it on.
+- Every message needs its own `id`: Claude Code merges replies that share one.
+- Session titles come from separate requests, which carry no `tools`.
+- The question dialog can ignore a key sent the moment it appears.
+- At 100 columns the password pane isn't seated: the band shows, and the pane that `1` opens has the keyboard.
+
 ## A reply FIFO is open to the same user (verified 2026-10-30)
 
 - **The race:** a `cat` on a requester's reply FIFO, run as the user, won the race for the reply 5 of 5 times, and the requester got nothing. `read` takes one byte at a time while `cat` drains the pipe.
