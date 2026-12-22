@@ -8,7 +8,7 @@ describe('reads simple command lines with certainty', () => {
   const cases: [string, string[]][] = [
     ['sudo true', ['sudo']],
     ['/usr/bin/sudo true', ['sudo']],
-    ['sudoedit /etc/hosts', ['sudo']],
+    ['sudoedit /etc/hosts', ['sudoedit']],
     ['sudo -n true', ['sudo']],
     ['make && sudo make install', ['sudo']],
     ['ls | sudo tee /etc/x', ['sudo']],

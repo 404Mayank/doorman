@@ -33,7 +33,7 @@ export const decideBefore = (situation: Situation): Verdict | undefined => {
   if (kinds.has('su') || kinds.has('pkexec') || kinds.has('run0') || kinds.has('doas')) {
     return { decision: 'deny', reason: SU_FAMILY_DENY }
   }
-  if (!kinds.has('sudo')) return undefined
+  if (!kinds.has('sudo') && !kinds.has('sudoedit')) return undefined
   if (situation.agentId !== undefined && !situation.allowsSubagents) return { decision: 'deny', reason: SUBAGENT_DENY }
   // A background subagent may have no approver, yet the main session's dialog can still be answered.
   const hasPerson = situation.agentId === undefined ? situation.approver === 'person' : situation.isInteractive
