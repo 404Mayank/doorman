@@ -41,6 +41,28 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 - After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
 - From pam_faillock's source (`check_tally`, read 2026-10-30, not run): it counts valid failures within `fail_interval` of the *latest* failure, not of now, and locks while `now <= latest + unlock_time`. Once that passes, the next attempt voids every old row (`FAILLOCK_FLAG_UNLOCKED`), even though `faillock --user` still lists them as `V` until then. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file, and this machine's PAM lines pass none.
 
+- **Interrupting Claude cost a strike** (verified 2026-12-22 on Fedora and Arch): Esc or closing the terminal while the password prompt waits signals the Bash call's processes. The helper died of it, and the sudo left behind counted a failed try. So the helper traps HUP, INT and TERM, and kills its sudo as on any other failure. sudo-rs counted none even without the trap.
+
+## Ubuntu, Fedora and Arch (verified 2026-12-22, `tests/e2e/run.sh`)
+
+Ubuntu 26.10 (sudo-rs 0.2.14), Fedora 45 and Arch (sudo 1.9.17p2), Claude Code 2.1.355.
+
+- **sudo-rs behaves like sudo here.** It takes `-A`, `SUDO_ASKPASS` and `-k` with a command. While askpass waits its comm is `sudo` and its uids are `<user> 0 0 0`, though `/usr/bin/sudo` links to `/usr/lib/cargo/bin/sudo`. A failing helper stops it after one call, a wrong password brings up to 3 calls, and it dies of a `kill -KILL` sent as the user. Only its messages and the prompt it gives the helper differ.
+- **pam_faillock is on by default only on Arch.** Ubuntu and Fedora ship the binary, and `faillock --user` exits 0 with no rows, so doorman shows no tries left.
+- **A container user has no `XDG_RUNTIME_DIR`.**
+- `/bin/sh` is dash on Ubuntu and bash on Fedora and Arch.
+
+## Claude Code without an account (verified 2026-12-22, Claude Code 2.1.355)
+
+How `tests/e2e/` runs it, with no network:
+
+- `ANTHROPIC_BASE_URL` at a local server and a dummy `ANTHROPIC_API_KEY` are enough, and `--plugin-dir` mods load. `~/.claude.json` needs `hasCompletedOnboarding`, the key under `customApiKeyResponses.approved` (its last 20 characters), and `hasTrustDialogAccepted` for the project.
+- Auto mode stops at each Bash call, because its safety check needs Anthropic's server. An allow rule for `Bash` with `disableAutoMode: "disable"` avoids it and the offer to turn it on.
+- Every message needs its own `id`: Claude Code merges replies that share one.
+- Session titles come from separate requests, which carry no `tools`.
+- The question dialog can ignore a key sent the moment it appears.
+- At 100 columns the password pane isn't seated: the band shows, and the pane that `1` opens has the keyboard.
+
 ## A reply FIFO is open to the same user (verified 2026-10-30)
 
 - **The race:** a `cat` on a requester's reply FIFO, run as the user, won the race for the reply 5 of 5 times, and the requester got nothing. `read` takes one byte at a time while `cat` drains the pipe.
@@ -76,11 +98,12 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 ## Mod API (Claude Code 2.1.308 docs)
 
 - A hooks module may import only the plugin's own files, through `import` declarations. A module that uses `import()` doesn't load. It has no Node or DOM, and `claude-code` is types only at run time. So there are no npm packages: a shell tokenizer must be written or vendored as plugin files.
+- **A `!` command** (verified 2026-12-22, 2.1.355): it runs in the same shell wrapper as a Bash call, but raises no `tool.call` or `prompt.submit`. Its `session.append` (`<bash-input>`) comes once it has ended. Before it runs, `ui.render` on `PromptHint` has `isShellMode`, and Enter raises `ui.key` with `action: 'chat:submit'`. While it runs, a `$.ui.ask` dialog isn't drawn, and a pane is, with the keyboard.
 - A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
 - In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
-- A `Text` line wider than the pane is clipped, not wrapped (seen live 2026-10-30).
+- A `Text` line wider than the pane is clipped, not wrapped (seen live 2026-10-30). In the classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, also a fallback after a failed start) the inline pane wraps it, and rows past its height go off the top (seen 2026-12-22, `tests/e2e`).
 - `autoFocus` places the focus ring only when the pane takes the keyboard. When the next prompt replaces the tree in a pane that's already focused, the ring stays where it was, such as on Deny (seen live 2026-10-30).
 - **`$.ui.ask` from a mod reaches Remote Control** (verified 2026-10-30, Android): its dialog showed on the phone and was answered there, including free text under "Other". Neither the question nor the answer went into Claude's context or the session transcript. A doorman pane doesn't show on Remote Control. `$.ui.ask` can't be closed by the mod. The test's own `$` has no `ui.ask`; a register test answers the mod's call with a `tool.call` hook on `AskUserQuestion` returning `{ result: { questions, answers: { [question]: label } } }` (untested).
 - **A mod can't close its own `$.ui.ask` dialog** (2026-10-30, test kit).
@@ -102,6 +125,9 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - **Other plugins can see the password.** `$.process.run` raises a `process.run` event carrying `init.stdin`, and pane typing raises `ui.input` with its `value`. A hook in another installed plugin can read both (from the types).
 - **Test kit.** A test's own `$` has no `fs` or `process`. Hooks a test registers do answer the plugin's calls: `on('fs.read' | 'fs.list' | 'fs.stat' | 'process.run' | 'env.get' | 'env.set', …)` answering `{ value }`, and `process.spawn` as an async generator. `mock.env(on, …)` didn't answer `$.env.get` in a `session.start` test (unverified why); direct `env.get` and `env.set` hooks work.
 - `$.ui.ask` uses the engine's AskUserQuestion dialog. It rejects when dismissed and under `-p`.
+- **It also rejects a question over 2,000 UTF-16 units** (verified 2026-12-22, 2.1.355: 2,000 was asked, 2,002 wasn't). Only the error's text tells that ("InputValidationError: …") from Esc ("The user doesn't want to proceed with this tool use…").
+- **A Bash call in the background answers while its shell runs on** (verified 2026-12-22, 2.1.355). `next(e)` in `tool.call` resolves with `result.backgroundTaskId`, for `run_in_background` and for Ctrl+B midway (then also `backgroundedByUser`). The shell stays a child of `claude`, with the same `eval '…'` form.
+- `$.plugin.root` keeps a symlink in the plugin's path (verified 2026-12-22 with a linked `--plugin-dir`).
 - `$.process.run` and `spawn` take an argv with no shell. There is no socket API.
 - The module's own variables reset on every hot reload. `$.state` lasts for the session and `$.store` across sessions. `$.store` is on disk, so Claude can read it.
 - The first file written under `~/.claude/dev-mods/<session>/` makes the engine ask, once, whether to turn on session-written mods. To develop from this repo instead, use `claude --plugin-dir <repo>`.

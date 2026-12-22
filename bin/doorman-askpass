@@ -20,6 +20,8 @@ fail() {
 [ -n "${DOORMAN_DIR:-}" ] || fail "doorman isn't running, so there is no password to give sudo."
 
 . "$here/doorman-lib.sh"
+# Claude Code signals the Bash call's processes when a turn is interrupted or it exits.
+trap 'doorman_done; fail "doorman: the Bash command ended"' HUP INT TERM
 doorman_ask password
 
 if [ "$DOORMAN_STATUS" = ok ]; then

@@ -7,6 +7,8 @@ import type { Situation } from '../hooks/gate'
 const situation = (command: string, extra: Partial<Situation> = {}): Situation => ({
   classification: classify(command),
   approver: 'person',
+  allowsSubagents: false,
+  isInteractive: true,
   isArmed: true,
   ...extra,
 })
@@ -19,6 +21,15 @@ describe('decideBefore', () => {
   })
   test('sudo from a subagent is denied', () => {
     expect(decideBefore(situation('sudo true', { agentId: 'a1' }))).toEqual({ decision: 'deny', reason: SUBAGENT_DENY })
+  })
+  test('with allowSubagents, a subagent needs a person at the prompt, whatever its approver', () => {
+    const agent = { agentId: 'a1', allowsSubagents: true }
+    expect(decideBefore(situation('sudo true', { ...agent, approver: undefined }))).toBeUndefined()
+    expect(decideBefore(situation('sudo true', { ...agent, isInteractive: false }))?.reason).toBe(NO_PERSON_DENY)
+    expect(decideBefore(situation('su -', agent))?.reason).toBe(SU_FAMILY_DENY)
+  })
+  test('allowSubagents changes nothing for the main loop', () => {
+    expect(decideBefore(situation('sudo true', { allowsSubagents: true, approver: undefined }))?.reason).toBe(NO_PERSON_DENY)
   })
   test('sudo with nobody to ask, or a host approver, is denied', () => {
     expect(decideBefore(situation('sudo true', { approver: undefined }))?.reason).toBe(NO_PERSON_DENY)

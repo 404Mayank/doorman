@@ -7,19 +7,21 @@ export type PromptView = {
   argv: string[]
   /** The Bash command, when the request matched one. */
   command?: string
+  /** The person ran it, with `!`. */
+  isTyped?: boolean
   /** Every sudo the classifier listed in that command, each as its words after `sudo`. */
   sudos: string[][]
   expiresAt: number
   isRetry: boolean
   /** Requests waiting behind this one. */
   waiting: number
-  /** A password is remembered (D15): Approve needs no typing. */
+  /** A password is remembered (D15) and may be sent, so Approve needs no typing. False on the last try before a lock. */
   isPasswordHeld: boolean
   /** For a password prompt: the real sudo asking, verified through /proc. */
   sudoPid?: number
   /** pam_faillock locks the account until then, or until `faillock --reset` is run. */
   lockedUntil?: number | 'reset'
-  /** Wrong passwords left before pam_faillock locks, once some are used. */
+  /** Wrong passwords left before pam_faillock locks, once some are used or only one is left. */
   triesLeft?: number
 }
 

@@ -1,0 +1,17 @@
+{
+  "name": "doorman",
+  "owner": { "name": "Mayank", "url": "https://github.com/404Mayank" },
+  "metadata": { "description": "doorman: Claude asks for sudo. You decide, command by command." },
+  "plugins": [
+    {
+      "name": "doorman",
+      "source": "./",
+      "description": "Approve each sudo Claude runs, and type the password in a pane outside the conversation. Linux, terminal only",
+      "homepage": "https://github.com/404Mayank/doorman",
+      "repository": "https://github.com/404Mayank/doorman",
+      "license": "MIT",
+      "category": "security",
+      "tags": ["mod", "sudo", "approval", "linux", "terminal"]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { isRealSudo, parseStatus, splitCmdline, topShell } from '../hooks/procs'
-import { evalText, matchRun } from '../hooks/runs'
+import { evalText, matchRuns } from '../hooks/runs'
 import { planShim } from '../hooks/shim-plan'
 
 describe('planShim', () => {
@@ -102,14 +102,14 @@ describe('runs', () => {
     expect(evalText(['/usr/bin/zsh', '-c', 'eval \'unterminated'])).toBeUndefined()
     expect(evalText(['/usr/bin/zsh', '-c', 'echo hi'])).toBeUndefined()
   })
-  test('matchRun needs exactly one running call with that command', () => {
+  test('matchRuns gives every running call with that command', () => {
     const running = [
       { id: 'a', command: 'sudo true' },
       { id: 'b', command: 'sudo a && sudo b' },
       { id: 'c', command: 'sudo a && sudo b' },
     ]
-    expect(matchRun(shell('sudo true'), running)).toBe('a')
-    expect(matchRun(shell('sudo a && sudo b'), running)).toBeUndefined()
-    expect(matchRun(shell('sudo other'), running)).toBeUndefined()
+    expect(matchRuns(shell('sudo true'), running).map(call => call.id)).toEqual(['a'])
+    expect(matchRuns(shell('sudo a && sudo b'), running).map(call => call.id)).toEqual(['b', 'c'])
+    expect(matchRuns(shell('sudo other'), running)).toEqual([])
   })
 })

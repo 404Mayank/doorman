@@ -27,6 +27,10 @@ doorman_ask() {
   case $DOORMAN_STATUS in
     deny | ok) IFS= read -r DOORMAN_NOTE <&4 ;;
   esac
+  doorman_done
+}
+
+doorman_done() {
   kill "$doorman_watchdog" 2>/dev/null
   exec 4<&-
   rm -f "$doorman_fifo"

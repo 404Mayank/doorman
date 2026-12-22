@@ -30,10 +30,8 @@ export const evalText = (cmdline: readonly string[]): string | undefined => {
   return undefined
 }
 
-/** The id of the one running call whose command the top shell runs; undefined when not exactly one. */
-export const matchRun = (cmdline: readonly string[], running: readonly { id: string; command: string }[]): string | undefined => {
+/** The running calls whose command the top shell runs. Nothing on the process tells identical ones apart. */
+export const matchRuns = <Call extends { command: string }>(cmdline: readonly string[], running: readonly Call[]): Call[] => {
   const text = evalText(cmdline)
-  if (text === undefined) return undefined
-  const matches = running.filter(call => call.command === text)
-  return matches.length === 1 ? matches[0]?.id : undefined
+  return text === undefined ? [] : running.filter(call => call.command === text)
 }

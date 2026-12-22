@@ -6,7 +6,7 @@
 
 import { hasOption, parseSudoArgs } from './sudo-options'
 
-export type Kind = 'sudo' | 'su' | 'pkexec' | 'run0' | 'doas'
+export type Kind = 'sudo' | 'sudoedit' | 'su' | 'pkexec' | 'run0' | 'doas'
 
 export type Found = {
   kind: Kind
@@ -29,7 +29,7 @@ type Simple = { assignments: number; words: Word[] }
 
 const KINDS = new Map<string, Kind>([
   ['sudo', 'sudo'],
-  ['sudoedit', 'sudo'],
+  ['sudoedit', 'sudoedit'],
   ['su', 'su'],
   ['pkexec', 'pkexec'],
   ['run0', 'run0'],

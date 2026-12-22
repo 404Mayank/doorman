@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="doorman">
+  <mask id="doorman-root" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><path fill="#fff" d="M0 0H256V256H0z"/><path stroke="#000" stroke-width="13.5" transform="matrix(1 0.3 0 1 43 8)" d="M35 64v82M65 64v82M13 90h74M13 120h74"/></mask>
+  <path fill="#F2F4F6" mask="url(#doorman-root)" d="M43 8l100 30v210l-100 -30z"/>
+  <path fill="#7DB3F5" d="M153 8h60v210h-60z"/>
+</svg>
