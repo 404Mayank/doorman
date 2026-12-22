@@ -1,10 +1,20 @@
 {
   "name": "doorman",
   "version": "0.1.0",
-  "description": "Approve each sudo Claude runs; type the password in a pane the model never sees",
+  "description": "Claude asks for sudo. You decide, command by command: approve each one, and type the password in a pane outside the conversation. Linux, terminal only.",
   "author": {
-    "name": "Mayank"
+    "name": "Mayank",
+    "url": "https://github.com/404Mayank"
   },
+  "homepage": "https://github.com/404Mayank/doorman",
+  "repository": "https://github.com/404Mayank/doorman",
+  "documentationUrl": "https://github.com/404Mayank/doorman#readme",
+  "supportUrl": "https://github.com/404Mayank/doorman/issues",
+  "privacyPolicyUrl": "https://github.com/404Mayank/doorman#privacy",
+  "termsOfServiceUrl": "https://github.com/404Mayank/doorman#disclaimer",
+  "license": "MIT",
+  "icon": "./assets/logo/logo-square.png",
+  "keywords": ["sudo", "approval", "permissions", "password", "security", "linux", "mod", "terminal"],
   "types": "./types/index.d.ts",
   "userConfig": {
     "timeoutSeconds": {
@@ -16,7 +26,7 @@
     "rememberMinutes": {
       "type": "number",
       "title": "Remember the password (minutes)",
-      "description": "How long a typed password is kept in memory, so approving needs one press. 0 asks every time. It's never written to disk. A change reloads doorman, which drops any waiting request and the remembered password.",
+      "description": "How long a typed password is kept in memory, so approving needs one press. 0 asks every time. This setting never writes it to disk, and isn't used while the keyring setting is on. A change reloads doorman, which drops any waiting request and the remembered password.",
       "default": 5
     },
     "rememberAcrossSessions": {
