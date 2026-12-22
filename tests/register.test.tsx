@@ -1,6 +1,6 @@
-import { describe, expect, mock, test } from 'claude-code/testing'
+import { describe, expect, mock, test as kitTest } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
-import type { TestBody } from 'claude-code/testing'
+import type { TestBody, TestOptions } from 'claude-code/testing'
 
 import { NOT_VERIFIED } from '../hooks/broker'
 import { NO_PERSON_DENY, SUBAGENT_DENY } from '../hooks/gate'
@@ -35,6 +35,8 @@ type World = {
   asked: { question: string; options: string[] }[]
   /** Each pane opened. */
   opened: string[]
+  /** How long a pane takes to open, in milliseconds. */
+  openTakes?: number
   /** The pane isn't seated until the person opens it. */
   isNarrow?: boolean
   faillock?: string
@@ -77,15 +79,35 @@ const FAILLOCK_HEADER = 'tester:\nWhen                Type  Source              
 const LOCKED_ROW = '2099-01-01 00:00:00 SVC   sudo                                                 V\n'
 const ran = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
-// A UI act settles the work the listener's loop left running.
-const settle = async ($: Parameters<TestBody>[0]) => {
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.unmount()
+// The running test's clock, and what tells its stand-ins (the listener, Claude's calls, a dialog nobody answers) that it is over.
+let clock: ReturnType<typeof mock.clock> | undefined
+let end = () => {}
+let ended: Promise<void> = Promise.resolve()
+let isOver = false
+
+// Lets doorman run as far as it can. A UI act alone doesn't wait for what the listener's requests started.
+const settle = async () => clock?.settle()
+
+// A test, after which nothing of doorman's is left running to reach the next one.
+const test = (name: string, ...rest: [TestBody] | [TestOptions, TestBody]) => {
+  const [options, body] = rest.length === 2 ? rest : [{}, rest[0]]
+  kitTest(name, options, async ($, on) => {
+    clock = undefined
+    isOver = false
+    ended = new Promise(resolve => void (end = resolve))
+    try {
+      await body($, on)
+    } finally {
+      isOver = true
+      end()
+      await settle()
+    }
+  })
 }
 
 // What every test's engine answers alike: env, the processes doorman runs, the dialog and the pane.
 const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: string, text: string) => void = () => undefined) => {
-  world.clock = mock.clock(on)
+  world.clock = clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' } as Record<string, string>)[e.name] }))
   on('env.set', () => ({ value: {} }))
@@ -138,14 +160,15 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     const question = first?.question ?? ''
     world.asked.push({ question, options: (first?.options ?? []).map(option => option.label) })
     world.onAsk?.()
-    if (world.isUnanswered) return new Promise<never>(() => undefined)
+    if (world.isUnanswered) await ended
     if (world.asked.length === 2) await world.answerAfter
-    if (world.isDismissed) return { deny: 'dismissed' }
+    if (world.isDismissed || world.isUnanswered) return { deny: 'dismissed' }
     return { result: { questions, answers: { [question]: world.answers.shift() ?? DENY } } }
   })
   on('fs.list', () => ({ value: [{ name: '4', kind: 'other', size: 0, mtimeMs: 0, isLink: true }] }))
-  on('ui.open', (_, e) => {
+  on('ui.open', async (_, e) => {
     world.opened.push(e.id)
+    if (world.openTakes !== undefined) await world.clock?.sleep(world.openTakes)
     return { value: { isPlaced: !world.isNarrow } } as { value: { isPlaced: true } }
   })
   on('ui.close', () => ({ value: undefined }))
@@ -158,12 +181,12 @@ const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: s
   stubCommon(on, world, onReply)
   on('process.spawn', async function* (_, e) {
     world.root = (e.argv[0] ?? '').replace(/\/bin\/doorman-listen$/, '')
-    await start
-    yield { stream: 'stdout', text: `${request}\n` }
-    if (world.again !== undefined) {
-      await world.again
+    for (const due of world.again === undefined ? [start] : [start, world.again]) {
+      await Promise.race([due, ended])
+      if (isOver) break
       yield { stream: 'stdout', text: `${request}\n` }
     }
+    await ended
     return { value: { code: 0, signal: null } }
   })
   on('fs.read', (_, e) => {
@@ -186,10 +209,11 @@ const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: s
 const runCalls = (on: Parameters<TestBody>[1], count = 1) =>
   new Promise<void>(resolve => {
     let left = count
-    on('tool.call', { tool: 'Bash' }, () => {
+    on('tool.call', { tool: 'Bash' }, async () => {
       left -= 1
       if (left === 0) resolve()
-      return new Promise<never>(() => undefined)
+      await ended
+      return { result: { stdout: '', stderr: '', interrupted: false } }
     })
   })
 const startSession = async ($: Parameters<TestBody>[0], isInteractive = true) => $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
@@ -199,8 +223,7 @@ const oneRequest = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1
   stubOne(on, 'approve 10 r.10.5', cmdline, world, runCalls(on))
   await startSession($)
   void $.tool.call({ tool: 'Bash', command: world.shellCommand ?? UNLISTED, description: 'd' }).catch(() => undefined)
-  await settle($)
-  await settle($)
+  await settle()
 }
 
 const shim = (root: string) => `/bin/sh\0${root}/bin/sudo\0true\0`
@@ -238,7 +261,7 @@ describe('approval in the question dialog', () => {
     const world = newWorld()
     stubOne(on, 'approve 10 r.10.5', () => '/usr/bin/python3\0-c\0x\0', world)
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await settle()
     expect(world.asked).toEqual([])
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: `deny\n${NOT_VERIFIED}\n` }])
   })
@@ -247,7 +270,7 @@ describe('approval in the question dialog', () => {
     const world = newWorld()
     stubOne(on, 'password 10 r.10.5', root => `/bin/sh\0${root}/bin/doorman-askpass\0[sudo] password: \0`, world)
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await settle()
     expect(world.replies[0]?.text).toBe(`deny\n${NOT_VERIFIED}\n`)
   })
 })
@@ -267,11 +290,18 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
   const calls = runCalls(on, 2)
   on('process.spawn', async function* (_, e) {
     world.root = (e.argv[0] ?? '').replace(/\/bin\/doorman-listen$/, '')
-    await calls
+    await Promise.race([calls, ended])
+    let sent = 0
+    void ended.then(() => world.wake?.())
     for (const step of steps) {
-      if (step === 'wait') await new Promise<void>(resolve => void (world.wake = resolve))
-      else yield { stream: 'stdout', text: `${step}\n` }
+      // `wait`: until each request so far has its reply.
+      while (step === 'wait' && world.replies.length < sent && !isOver) await new Promise<void>(resolve => void (world.wake = resolve))
+      if (isOver) break
+      if (step === 'wait') continue
+      sent += 1
+      yield { stream: 'stdout', text: `${step}\n` }
     }
+    await ended
     return { value: { code: 0, signal: null } }
   })
   on('fs.read', (_, e) => {
@@ -315,15 +345,14 @@ const asked = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], wo
   stubFlow(on, world, steps)
   await startSession($)
   for (const command of [UNLISTED, UNLISTED_ID]) void $.tool.call({ tool: 'Bash', command, description: 'd' }).catch(() => undefined)
-  await settle($)
-  await settle($)
+  await settle()
 }
 
 const typePassword = async ($: Parameters<TestBody>[0], text: string) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.input({ key: 'password', text, kind: 'submit' })
   await ui.unmount()
-  await settle($)
+  await settle()
 }
 
 describe('the masked password field', () => {
@@ -399,7 +428,7 @@ describe('a sudo that needs a password', () => {
     const world = flowWorld({ answers: [APPROVE, APPROVE] })
     await asked($, on, world, TWO)
     await typePassword($, 'pw')
-    await settle($)
+    await settle()
     expect(world.asked[1]?.question).toContain('Password: remembered.')
     expect(world.asked[1]?.options).toEqual([DENY, APPROVE, RETYPE])
     expect(replyTo(world, 51)).toEqual(['ok\npw\n'])
@@ -409,7 +438,7 @@ describe('a sudo that needs a password', () => {
     const world = flowWorld({ answers: [APPROVE, RETYPE] })
     await asked($, on, world, TWO)
     await typePassword($, 'pw')
-    await settle($)
+    await settle()
     expect(replyTo(world, 51)).toEqual([])
     await typePassword($, 'new')
     expect(replyTo(world, 51)).toEqual(['ok\nnew\n'])
@@ -419,7 +448,7 @@ describe('a sudo that needs a password', () => {
     const world = flowWorld({ answers: [APPROVE, APPROVE] })
     await asked($, on, world, TWO)
     await typePassword($, 'pw')
-    await settle($)
+    await settle()
     expect(world.asked[1]?.question).not.toContain('remembered')
     expect(replyTo(world, 51)).toEqual([])
   })
@@ -428,7 +457,7 @@ describe('a sudo that needs a password', () => {
     const world = flowWorld({ answers: [APPROVE, APPROVE], ptraceScope: '0\n' })
     await asked($, on, world, TWO)
     await typePassword($, 'pw')
-    await settle($)
+    await settle()
     expect(replyTo(world, 51)).toEqual([])
   })
 
@@ -449,7 +478,7 @@ describe('a sudo that needs a password', () => {
     expect(await ui.find({ type: 'Text', text: /Last try: a wrong password locks sudo/ })).toBeDefined()
     await ui.unmount()
     await typePassword($, 'pw')
-    await settle($)
+    await settle()
     expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
     expect(world.asked[1]?.question).not.toContain('remembered')
     expect(world.asked[1]?.options).toEqual([DENY, APPROVE])
@@ -584,7 +613,7 @@ const subagentCall = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
   const result = await $.tool.call({ tool: 'Bash', command: 'make && sudo true', description: 'Install the build', agentId: 'a1' })
-  await settle($)
+  await settle()
   return result
 }
 
@@ -692,7 +721,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
   const end = async ($: Parameters<TestBody>[0], world: Flow, pid: number) => {
     world.gone.add(pid)
     await world.clock?.advance(1000)
-    await settle($)
+    await settle()
   }
 
   test('off, secret-tool is never run', async ($, on) => {
@@ -709,7 +738,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
     await asked($, on, world)
     await typePassword($, 'pw')
     await world.clock?.advance(1000)
-    await settle($)
+    await settle()
     expect(world.saved).toBeUndefined()
     await end($, world, 10)
     expect(world.saved).toBe('pw')
@@ -729,7 +758,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
   test('two requests at once look it up once', on_, async ($, on) => {
     const world = flowWorld({ answers: [APPROVE, APPROVE] })
     await asked($, on, world, ['approve 10 r.10.7', 'approve 11 r.11.7'])
-    await settle($)
+    await settle()
     expect(world.asked).toHaveLength(2)
     expect(world.secrets).toEqual(['probe', 'lookup'])
   })
@@ -744,7 +773,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
   test('a rejected saved password is removed', on_, async ($, on) => {
     const world = flowWorld({ answers: [APPROVE], saved: 'old' })
     await asked($, on, world, [...ONE, 'wait', 'password 50 r.50.7'])
-    await settle($)
+    await settle()
     expect(world.saved).toBeUndefined()
     await typePassword($, 'new')
     await end($, world, 10)
@@ -758,8 +787,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
       if (world.asked.length === 2) world.saved = 'newer'
     }
     await asked($, on, world, TWO)
-    await settle($)
-    await settle($)
+    await settle()
     expect(world.saved).toBe('newer')
     expect(world.secrets).not.toContain('clear')
   })
@@ -767,7 +795,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
   test('Approve, type password again removes the saved one', on_, async ($, on) => {
     const world = flowWorld({ answers: [APPROVE, RETYPE], saved: 'old' })
     await asked($, on, world, TWO)
-    await settle($)
+    await settle()
     expect(world.saved).toBeUndefined()
     expect(replyTo(world, 51)).toEqual([])
   })
@@ -781,7 +809,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await ui.press({ key: 'forget' })
     await ui.unmount()
-    await settle($)
+    await settle()
     expect(world.saved).toBeUndefined()
     await end($, world, 10)
     expect(world.saved).toBeUndefined()
@@ -817,7 +845,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
       const world = flowWorld({ answers: [APPROVE, APPROVE], keyringFault, ptraceScope: '0\n' })
       await asked($, on, world, TWO)
       await typePassword($, 'pw')
-      await settle($)
+      await settle()
       expect(world.logs.filter(line => line.includes('rememberAcrossSessions'))).toHaveLength(1)
       expect(world.secrets).toEqual(['probe'])
       expect(replyTo(world, 51)).toEqual([])
@@ -892,7 +920,7 @@ const backgroundCall = async ($: Parameters<TestBody>[0], on: Parameters<TestBod
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const call = () => $.tool.call({ tool: 'Bash', command: 'make $X && sudo true', description: 'd', agentId })
   await call()
-  return { call, request: async () => (start(), await settle($)) }
+  return { call, request: async () => (start(), await settle()) }
 }
 
 describe('a Bash call in the background', () => {
@@ -901,7 +929,7 @@ describe('a Bash call in the background', () => {
     const { request } = await backgroundCall($, on, world)
     await request()
     await world.clock?.advance(3000)
-    await settle($)
+    await settle()
     expect(world.asked[0]?.question).toContain('\nClaude ran: make $X && sudo true\n')
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
   })
@@ -935,7 +963,7 @@ describe('a Bash call in the background', () => {
     await request()
     await call()
     again()
-    await settle($)
+    await settle()
     expect(world.asked).toHaveLength(1)
     expect(world.replies.map(reply => reply.text)).toEqual([`deny\n${DENIED}\n`, expect.stringContaining('the user denied another sudo in this command, so this one was not run either')])
   })
@@ -945,7 +973,7 @@ describe('a Bash call in the background', () => {
     await request()
     world.goneShells = new Set([8])
     await world.clock?.advance(1000)
-    await settle($)
+    await settle()
     expect(world.replies[0]?.text).toContain('the Bash command ended')
   })
 })
@@ -970,7 +998,7 @@ describe('arming D21', () => {
     })
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await $.tool.call({ tool: 'Bash', command, description: 'd', agentId: 'a1' })
-    await settle($)
+    await settle()
     decision = 'ask'
     return (await $.tool.check({ tool: then.tool, input: { command: then.command }, approver: 'person' } as never)).decision
   }
@@ -993,14 +1021,14 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
   const unmatched = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: World, cmdline = ID) => {
     stubOne(on, 'approve 10 r.10.5', root => cmdline.replace('ROOT', root), world)
     await startSession($)
-    await settle($)
+    await settle()
   }
   const pane = ($: Parameters<TestBody>[0]) => $.ui.mount({ ...PANE, surface: 'terminal' })
   const press = async ($: Parameters<TestBody>[0], key: string) => {
     const ui = await pane($)
     await ui.press({ key })
     await ui.unmount()
-    await settle($)
+    await settle()
   }
 
   test('is asked in the pane and not the dialog, whole, saying what it is, with the focus on Deny', async ($, on) => {
@@ -1034,6 +1062,18 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
     await press($, 'approve-1')
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
   })
+  test('that moment starts once the pane is open, however long it took', async ($, on) => {
+    const world = newWorld({ openTakes: 2000 })
+    await unmatched($, on, world)
+    await world.clock?.advance(1999)
+    await press($, 'approve-1')
+    await world.clock?.advance(1)
+    await press($, 'approve-1')
+    expect(world.replies).toEqual([])
+    await world.clock?.advance(500)
+    await press($, 'approve-1')
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
+  })
   test('Deny refuses it', async ($, on) => {
     const world = newWorld()
     await unmatched($, on, world)
@@ -1047,8 +1087,7 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
     await world.clock?.advance(500)
     await press($, 'approve-1')
     again()
-    await settle($)
-    await settle($)
+    await settle()
     // The last prompt's button is gone, so a second press on it does nothing.
     const ui = await pane($)
     expect(await ui.find({ type: 'Button', key: 'approve-1' })).toBeUndefined()
@@ -1095,7 +1134,7 @@ const callWith = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1],
   })
   await startSession($)
   const answered = await $.tool.call({ tool: 'Bash', command: UNLISTED, description: 'd' })
-  await settle($)
+  await settle()
   return answered
 }
 
@@ -1105,7 +1144,7 @@ test('where the pane is not seated by itself, the band says to press Enter, or f
   on('prompt.read', () => ({ value: { text, cursor: 0 } }))
   stubOne(on, 'approve 10 r.10.5', shim, newWorld({ isNarrow: true }))
   await startSession($)
-  await settle($)
+  await settle()
   for (const [draft, says] of [['', /sudo needs your approval \(90s\) · press Enter/], ['a draft', /sudo needs your approval \(90s\) · Ctrl\+S to stash text, then Enter/]] as const) {
     text = draft
     const ui = await $.ui.mount({ plugin: 'doorman', component: 'AbovePrompt', props: { isWorking: false, isCollapsed: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} }, surface: 'terminal' } as unknown as Parameters<typeof $.ui.mount>[0])
@@ -1123,7 +1162,7 @@ describe('what Claude reads after a call that used sudo', () => {
     expect(answered.context?.[1]).toContain('Nothing is cached')
     expect(answered.context).toHaveLength(2)
     const later = await $.tool.call({ tool: 'Bash', command: UNLISTED, description: 'd' })
-    await settle($)
+    await settle()
     expect(world.replies).toHaveLength(2)
     expect(later.context).toEqual(['from another hook'])
   })
@@ -1165,7 +1204,7 @@ describe('the Monitor tool', () => {
     expect((await $.tool.call(watch('sudo true', 'a1'))).text).toContain(SUBAGENT_DENY)
     await $.tool.call(watch(UNLISTED, 'a1'))
     start()
-    await settle($)
+    await settle()
     expect([world.asked, world.opened]).toEqual([[], []])
     expect(world.replies[0]?.text).toContain(SUBAGENT_DENY)
   })
@@ -1177,7 +1216,7 @@ describe('the Monitor tool', () => {
     await startSession($)
     await $.tool.call(watch(UNLISTED))
     start()
-    await settle($)
+    await settle()
     expect(world.asked[0]?.question).toContain(`\nClaude ran: ${UNLISTED}\n`)
     expect(world.replies[0]?.text).toBe('exec\n')
   })
@@ -1192,7 +1231,7 @@ test('Approve, type password again on a request that has ended forgets nothing',
   world.gone.add(11)
   await world.clock?.advance(1000)
   end()
-  await settle($)
+  await settle()
   expect(world.logs.join('\n')).toContain('had already ended')
   expect(world.saved).toBe('old')
 })
@@ -1211,7 +1250,7 @@ test('before a password request is answered, a sudo that has ended counts as hav
   world.onAsk = () => void (world.asked.length === 2 && world.gone.add(10))
   await asked($, on, world, TWO)
   await typePassword($, 'pw')
-  await settle($)
+  await settle()
   expect(replyTo(world, 51)).toEqual(['ok\npw\n'])
   expect(world.saved).toBe('pw')
 })

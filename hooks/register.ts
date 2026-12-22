@@ -61,10 +61,10 @@ let utcOffsetMs = 0
 let hasSeenShim = false
 // The loops (undefined: the main one) already told, after a sudo ran, how doorman works.
 const told = new Set<string | undefined>()
-// The prompt the pane shows and since when, and the approve prompt last put to the user.
+// The prompt the pane shows and since when it has been open, and the approve prompt last put to the user.
 let shown: { id: number; at: number } | undefined
 let askedPromptId: number | undefined
-// A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its prompt opened is ignored.
+// A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its pane opened is ignored.
 const SETTLE_MS = 500
 // The last one-word prompt held back, for the password prompt then up. It may be the password.
 let heldBack: { text: string; at: number } | undefined
@@ -230,8 +230,10 @@ const syncUi = async () => {
   if (inPane?.id !== shown?.id) {
     forgetTyped(inPane?.id)
     heldBack = undefined
-    shown = inPane === undefined ? undefined : { id: inPane.id, at: now }
+    // Infinity until the pane is open, which can take a while on a slow machine.
+    shown = inPane === undefined ? undefined : { id: inPane.id, at: Infinity }
     await (inPane === undefined ? io.close() : io.open(inPane))
+    if (inPane !== undefined && shown?.id === inPane.id) shown.at = await io.now()
   }
   if (isNew && inPane === undefined) void askApproval(view, prompt?.run === undefined ? (prompt?.candidates ?? []) : [prompt.run], now)
 }
