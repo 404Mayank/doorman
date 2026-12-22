@@ -26,7 +26,12 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 | Installing from a local folder | by hand | 2026-12-22 |
 
 **Still open:**
-- The user's own password check on v1, and the keyring option against a real keyring.
+- **Next: sudo typed by the user with `!`** (user, 2026-12-22, `! sudo -v`). It isn't fixed yet.
+  - Seen: the request is unmatched, and the approval dialog isn't drawn while the `!` command runs. Esc ends the command and then shows the dialog, but Approve does nothing, because the shim has gone.
+  - Probed on 2.1.355: a pane does open and take the keyboard while a `!` command runs. No `ui.*` hook saw the command; its `session.append` (`<bash-input>`) comes only once it has ended. Not yet looked at: which event, if any, tells a mod beforehand.
+  - Also to fix: drop a queued request once its requester has gone. An unmatched one has no run end, so its dialog looked alive.
+  - Also: after "wrong password twice", Claude refused to rerun the command and suggested `! sudo -v`. The note should say that running it again brings a fresh prompt.
+- The keyring option against a real keyring. The user's password check on v1 passed on 2026-12-22: typed, remembered, two wrong ones stopped, then accepted with no failure left on record.
 - The desktop app and VS Code: sudo should be refused there (§ Gate in the spec); never tried.
 - Seen once on 2026-12-22 and not maintained:
   - Alpine: every password is refused, since busybox `find` has no `-lname` for the holder check (from the code; Claude Code wasn't run there).
