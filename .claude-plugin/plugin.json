@@ -24,6 +24,12 @@
       "title": "Save the password in the keyring",
       "description": "Keeps the sudo password in your desktop keyring (needs secret-tool), so later sessions only need Approve. Warning: Claude can read the saved password while the keyring is unlocked. Turning this off doesn't delete it: run `secret-tool clear application doorman user <your user name>`.",
       "default": false
+    },
+    "allowSubagents": {
+      "type": "boolean",
+      "title": "Let subagents ask for sudo",
+      "description": "A subagent's or teammate's sudo, background ones included, is asked in the main session's approval dialog instead of being denied. The dialog shows its reason, which doorman doesn't check.",
+      "default": false
     }
   }
 }

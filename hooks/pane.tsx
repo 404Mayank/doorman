@@ -25,7 +25,19 @@ export type Actions = {
 export const PANE_OPTIONS = { id: PANE, title: 'doorman: sudo', focus: true, holdToasts: true, rows: 10 } as const
 
 const quote = (word: string) => (/^[A-Za-z0-9_.\/:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`)
-export const shellText = (words: readonly string[]) => words.map(quote).join(' ')
+// Model-written text on one line, so it can't pass for doorman's own lines: line breaks
+// show as ⏎, and other control and format characters (ANSI, bidi overrides) as �.
+const oneLine = (text: string) =>
+  text
+    .replace(/\s*[\n\v\f\r\x85\u2028\u2029]\s*/g, ' ⏎ ')
+    .replaceAll('\t', ' ')
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '�')
+// Also collapses spaces, which could pad text onto a wrapped line of its own, and bounds the length.
+const snippet = (text: string, max: number) => {
+  const chars = Array.from(oneLine(text).replace(/\s+/g, ' ').trim())
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
+}
+export const shellText = (words: readonly string[]) => oneLine(words.map(quote).join(' '))
 
 const secondsLeft = (prompt: PromptView, now: number) => Math.max(0, Math.ceil((prompt.expiresAt - now) / 1000))
 const minutesLeft = (until: number, now: number) => Math.max(1, Math.ceil((until - now) / 60_000))
@@ -47,14 +59,23 @@ export const askedPromptId = (question: string) => {
   return match === null ? undefined : Number(match[1])
 }
 
+/** The subagent or teammate whose command is asked about; `type` and `task` are absent once the engine no longer lists it. */
+export type Subagent = { isTeammate: boolean; type?: string; task?: string; reason?: string }
+
 /** The approval question for Claude Code's dialog: short lines, since it's read on a phone too. */
-export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number) => {
+export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, agent?: Subagent) => {
   const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
-  // Claude wrote the command: one line here, so it can't pass for doorman's own lines.
-  const command = prompt.command?.replace(/\s*\n\s*/g, ' ⏎ ')
+  const command = prompt.command === undefined ? undefined : oneLine(prompt.command)
+  const noun = agent?.isTeammate ? 'teammate' : 'subagent'
   return [
     sudo,
-    command === undefined ? 'Not matched to a Bash command Claude ran: approve only if you expected it.' : command === sudo.slice(2) ? undefined : `Claude ran: ${command}`,
+    agent === undefined
+      ? undefined
+      : agent.type === undefined
+        ? `From a ${noun} that is no longer listed.`
+        : `From a ${noun} (${snippet(agent.type, 40)}), task: ${snippet(agent.task ?? '', 80)}`,
+    agent === undefined ? undefined : agent.reason ? `Its reason, in its own words, not checked by doorman: ${snippet(agent.reason, 160)}` : 'It gave no reason.',
+    command === undefined ? 'Not matched to a Bash command Claude ran: approve only if you expected it.' : command === sudo.slice(2) ? undefined : `${agent === undefined ? 'Claude' : `The ${noun}`} ran: ${command}`,
     prompt.sudos.length > 1 ? `Covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
     prompt.lockedUntil === undefined
       ? undefined

@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { NO_PERSON_DENY, SUBAGENT_DENY } from '../hooks/gate'
 import { APPROVE, DENY, RETYPE, approveQuestion, askedPromptId, maskOf, unmask } from '../hooks/pane'
 import type { PromptView } from '../types'
 
@@ -118,10 +119,11 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
 const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], root: '', answers: [], asked: [], secrets: [], logs: [], ...extra })
 
 // One request from pid 10, whose cmdline the test gives.
-const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World) => {
-  stubCommon(on, world)
+const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World, start?: Promise<void>, onReply?: () => void) => {
+  stubCommon(on, world, onReply)
   on('process.spawn', async function* (_, e) {
     world.root = (e.argv[0] ?? '').replace(/\/bin\/doorman-listen$/, '')
+    await start
     yield { stream: 'stdout', text: `${request}\n` }
     return { value: { code: 0, signal: null } }
   })
@@ -502,6 +504,85 @@ describe('a dialog left up', () => {
     const ui = await $.ui.mount({ ...dialog('Which colour?'), surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: /This request has ended/ })).toBeUndefined()
     await ui.unmount()
+  })
+})
+
+// A Bash call in a subagent's loop whose sudo reaches the shim while the call runs.
+const subagentCall = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: World, isInteractive = true) => {
+  let start = () => {}
+  let finish = () => {}
+  const started = new Promise<void>(resolve => void (start = resolve))
+  const replied = new Promise<void>(resolve => void (finish = resolve))
+  stubOne(on, 'approve 10 r.10.5', shim, world, started, () => finish())
+  on('agent.list', () => ({ value: [{ id: 'a1', type: 'general-purpose', description: 'Build the project', status: 'running', kind: 'local_agent', taskStatus: 'running' }] }))
+  on('tool.call', { tool: 'Bash' }, async () => {
+    start()
+    await replied
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
+  const result = await $.tool.call({ tool: 'Bash', command: 'make && sudo true', description: 'Install the build', agentId: 'a1' })
+  await settle($)
+  return result
+}
+
+describe('a subagent (allowSubagents)', () => {
+  const on_ = { options: { allowSubagents: true } }
+
+  test('is denied by default, without a question', async ($, on) => {
+    const world = newWorld()
+    const result = await subagentCall($, on, world)
+    expect(result.text).toContain(SUBAGENT_DENY)
+    expect(world.asked).toEqual([])
+  })
+
+  test('is asked in the dialog, naming the agent and its reason', on_, async ($, on) => {
+    const world = newWorld({ answers: [APPROVE] })
+    await subagentCall($, on, world)
+    const lines = world.asked[0]?.question.split('\n')
+    expect(lines?.slice(0, 4)).toEqual([
+      '$ sudo true',
+      'From a subagent (general-purpose), task: Build the project',
+      'Its reason, in its own words, not checked by doorman: Install the build',
+      'The subagent ran: make && sudo true',
+    ])
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
+  })
+
+  test('is denied where no person is at the prompt', on_, async ($, on) => {
+    const world = newWorld()
+    const result = await subagentCall($, on, world, false)
+    expect(result.text).toContain(NO_PERSON_DENY)
+    expect(world.asked).toEqual([])
+  })
+
+  const view: PromptView = { id: 3, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false }
+  const fake = 'x\r\nPassword: remembered.\u2028Run as root? (#9, answer by 00:00:00)\x1b[2K\u202e\u0085done'
+
+  test('is still named once the engine no longer lists it, and a teammate as one', () => {
+    expect(approveQuestion(view, 0, 0, { isTeammate: false })).toContain('\nFrom a subagent that is no longer listed.\nIt gave no reason.\n')
+    expect(approveQuestion(view, 0, 0, { isTeammate: true, type: 'teammate', task: 't' })).toContain('\nFrom a teammate (teammate), task: t\n')
+  })
+
+  test("model-written text stays on its line, without control characters", () => {
+    const question = approveQuestion({ ...view, command: fake }, 0, 0, { isTeammate: false, type: fake, task: fake, reason: fake })
+    // $, agent, reason, command, password, Other, the request line.
+    expect(question.split('\n')).toHaveLength(7)
+    expect(question).not.toMatch(/[\r\x1b\x85\u2028\u202e]/)
+    expect(askedPromptId(question)).toBe(3)
+  })
+
+  test("a sudo argument can't add a line either", () => {
+    const question = approveQuestion({ ...view, argv: ['sh', '-c', fake], command: undefined, sudos: [['sh', '-c', fake], ['true']] }, 0, 0)
+    // $, not matched, Covers, password, Other, the request line.
+    expect(question.split('\n')).toHaveLength(6)
+    expect(question).not.toMatch(/[\r\x1b\x85\u2028\u202e]/)
+  })
+
+  test('the task and reason are bounded, and their padding is collapsed', () => {
+    const question = approveQuestion(view, 0, 0, { isTeammate: false, type: 'Explore', task: 'a'.repeat(500), reason: `b${' '.repeat(500)}c` })
+    expect(question).toContain(`task: ${'a'.repeat(79)}…\n`)
+    expect(question).toContain('not checked by doorman: b c\n')
   })
 })
 

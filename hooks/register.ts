@@ -1,5 +1,5 @@
 import { atom, update } from 'claude-code'
-import type { ProcessRunInit, Register } from 'claude-code'
+import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
 import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUndelivered } from './broker'
 import type { Reply, Run } from './broker'
@@ -13,6 +13,7 @@ import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, 
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { matchRun } from './runs'
 import { planShim } from './shim-plan'
+import type { Subagent } from './pane'
 import type { PromptView } from '../types'
 
 const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/
@@ -29,6 +30,7 @@ type Io = {
   read: (path: string) => Promise<string>
   fdTargets: (pid: number) => Promise<string[]>
   now: () => Promise<number>
+  agents: () => Promise<AgentInfo[]>
   setView: (view: PromptView | null, now: number) => Promise<void>
   open: () => Promise<boolean>
   close: () => Promise<void>
@@ -38,7 +40,7 @@ type Io = {
 }
 
 // Running Bash calls, for matching a sudo request to the command it came from.
-const running = new Map<string, { command: string; agentId?: string; found: Found[] }>()
+const running = new Map<string, Omit<Run, 'id'>>()
 // Both set from the plugin's options in register (userConfig in .claude-plugin/plugin.json).
 let broker = createBroker()
 let timeoutMs = 90_000
@@ -55,6 +57,8 @@ let savedLookup: Promise<void> | undefined
 let utcOffsetMs = 0
 // A verified shim request from a matched run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
+// From session.start: a subagent's sudo needs a person, and its loop's approver may not tell.
+let isInteractive = false
 // The password prompt the pane shows, and the approve prompt last put to the dialog.
 let shownPromptId: number | undefined
 let askedPromptId: number | undefined
@@ -210,16 +214,25 @@ const syncUi = async () => {
   }
   if (view?.kind === 'approve' && view.id !== askedPromptId) {
     askedPromptId = view.id
-    void askApproval(view, now)
+    void askApproval(view, prompt?.run, now)
   }
+}
+
+// Who to name in the question when a subagent's or teammate's loop ran the command.
+// The engine drops an agent from its list some time after it ends.
+const subagentOf = async (run: Run | undefined): Promise<Subagent | undefined> => {
+  if (io === undefined || run?.agentId === undefined) return undefined
+  const agent = (await io.agents().catch(() => [])).find(one => one.id === run.agentId)
+  return { isTeammate: agent?.teammateId !== undefined, type: agent?.type, task: agent?.description, reason: run.description }
 }
 
 // Approval is Claude Code's own question dialog: it takes the keyboard by itself and
 // reaches Remote Control (docs/gotchas.md § Mod API). The mod can't close it, so an
 // answer after the request ended does nothing. Other's text is the deny note; a dismissal denies.
-const askApproval = async (view: PromptView, now: number) => {
+const askApproval = async (view: PromptView, run: Run | undefined, now: number) => {
   if (io === undefined) return
-  const answer = await io.ask(approveQuestion(view, now, utcOffsetMs), askOptions(view)).catch(() => DENY)
+  const question = approveQuestion(view, now, utcOffsetMs, await subagentOf(run))
+  const answer = await io.ask(question, askOptions(view)).catch(() => DENY)
   if (answer === RETYPE) onForget(broker)
   const isApproved = answer === APPROVE || answer === RETYPE
   const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : { deny: answer === DENY ? '' : answer }, await io.now())
@@ -290,12 +303,13 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
 
 export const register: Register = (on, options) => {
   timeoutMs = Number(options.timeoutSeconds) * 1000
-  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000 })
+  broker = createBroker({ rememberMs: Number(options.rememberMinutes) * 60_000, allowSubagents: options.allowSubagents === true })
   isKeyring = false
   savedLookup = undefined
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    isInteractive = e.isInteractive
     const root = $.plugin.root
     const runtime = await $.env.get('XDG_RUNTIME_DIR')
     const claudePid = Number((await $.process.run(['sh', '-c', 'echo $PPID'])).stdout.trim())
@@ -333,6 +347,7 @@ export const register: Register = (on, options) => {
         return targets
       },
       now: () => $.clock.now(),
+      agents: () => $.agent.list(),
       setView: async (view, now) => {
         await update($, nowState, () => now)
         await update($, promptState, () => view)
@@ -412,6 +427,8 @@ export const register: Register = (on, options) => {
       classification: classify(command),
       agentId: e.agentId,
       approver: e.approver,
+      allowsSubagents: broker.allowSubagents,
+      isInteractive,
       ceiling: e.ceiling,
       isArmed: hasSeenShim,
     }
@@ -421,7 +438,7 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    running.set(e.tool_use_id, { command: e.command, agentId: e.agentId, found: classify(e.command).found })
+    running.set(e.tool_use_id, { command: e.command, description: e.description, agentId: e.agentId, found: classify(e.command).found })
     try {
       return await next(e)
     } finally {

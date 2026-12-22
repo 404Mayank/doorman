@@ -7,7 +7,8 @@ import type { Lock } from './faillock'
 import { SUBAGENT_DENY } from './gate'
 import { planShim } from './shim-plan'
 
-export type Run = { id: string; command: string; agentId?: string; found: Found[] }
+/** `description` is the Bash call's own, as its model wrote it. */
+export type Run = { id: string; command: string; description?: string; agentId?: string; found: Found[] }
 
 /** Text for one requester's reply FIFO. `pid` is set on a password: it's written through that helper's fd once nothing else holds the FIFO. */
 export type Reply = { fifo: string; text: string; pid?: number }
@@ -41,6 +42,8 @@ export type KeyringChange = { save: string } | { forget: string }
 export type Broker = {
   /** How long a typed password is remembered across runs (D15); 0 = only for its run. */
   rememberMs: number
+  /** The allowSubagents option; the gate reads it here too. */
+  allowSubagents: boolean
   /** Per run, what the user decided. */
   verdicts: Map<string, Verdict>
   /** Per approved shim pid (the pid sudo runs as after exec): the arguments it may run with. */
@@ -57,8 +60,9 @@ export type Broker = {
   nextId: number
 }
 
-export const createBroker = (options: { rememberMs?: number } = {}): Broker => ({
+export const createBroker = (options: { rememberMs?: number; allowSubagents?: boolean } = {}): Broker => ({
   rememberMs: options.rememberMs ?? 0,
+  allowSubagents: options.allowSubagents ?? false,
   verdicts: new Map(),
   plans: new Map(),
   passwords: new Map(),
@@ -155,7 +159,7 @@ export const onApprove = (
   const plan = planShim(args)
   if (plan.kind === 'pass') return [{ fifo, text: 'pass' }]
   if (plan.kind === 'refuse') return [deny(fifo, plan.note)]
-  if (run?.agentId !== undefined) return [deny(fifo, SUBAGENT_DENY)]
+  if (run?.agentId !== undefined && !broker.allowSubagents) return [deny(fifo, SUBAGENT_DENY)]
 
   const verdict = run === undefined ? undefined : broker.verdicts.get(run.id)
   if (verdict?.kind === 'denied') return [deny(fifo, verdict.note)]

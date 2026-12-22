@@ -12,6 +12,10 @@ export type Situation = {
   agentId?: string
   /** Who answers asks: `person`, `host`, or absent where nobody can be asked. */
   approver?: 'host' | 'person'
+  /** The allowSubagents option is on. */
+  allowsSubagents: boolean
+  /** The session has a person at the prompt (`session.start`). */
+  isInteractive: boolean
   /** The organization's most permissive verdict for the tool, if set. */
   ceiling?: Verdict['decision']
   /** The listener and the shim are live, so a sudo reaches the doorman prompt. */
@@ -30,9 +34,10 @@ export const decideBefore = (situation: Situation): Verdict | undefined => {
     return { decision: 'deny', reason: SU_FAMILY_DENY }
   }
   if (!kinds.has('sudo')) return undefined
-  if (situation.agentId !== undefined) return { decision: 'deny', reason: SUBAGENT_DENY }
-  if (situation.approver !== 'person') return { decision: 'deny', reason: NO_PERSON_DENY }
-  return undefined
+  if (situation.agentId !== undefined && !situation.allowsSubagents) return { decision: 'deny', reason: SUBAGENT_DENY }
+  // A background subagent may have no approver, yet the main session's dialog can still be answered.
+  const hasPerson = situation.agentId === undefined ? situation.approver === 'person' : situation.isInteractive
+  return hasPerson ? undefined : { decision: 'deny', reason: NO_PERSON_DENY }
 }
 
 /** After the engine decided: D21 lets a sudo-only command skip the mode's decider. */

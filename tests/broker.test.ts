@@ -22,6 +22,11 @@ describe('approve requests', () => {
   test('a subagent run is denied at once', () => {
     expect(approve(undefined, { run: run('sudo true', 'a1') }).replies).toEqual([{ fifo: 'r.10', text: `deny\n${SUBAGENT_DENY}` }])
   })
+  test('with allowSubagents, a subagent run waits for the user', () => {
+    const { broker, replies } = approve(createBroker({ allowSubagents: true }), { run: run('sudo true', 'a1') })
+    expect(replies).toEqual([])
+    expect(head(broker)?.run?.agentId).toBe('a1')
+  })
   test('anything else waits for the user', () => {
     const { broker, replies } = approve()
     expect(replies).toEqual([])

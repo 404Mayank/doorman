@@ -15,6 +15,8 @@ So nothing that stores a password is a security boundary. By default doorman hol
 Residual risks:
 - Any program running as the user can open the pane and receive what is typed, or fake a prompt. The verified asker line helps, but a program timed to imitate sudo can still spoof it.
 - A sudo that skips the shim (an absolute `/usr/bin/sudo`, or a script that resets `PATH`) gets no doorman prompt. Without `SUDO_ASKPASS` (D25) and with no tty, it fails with "a terminal is required" before PAM. If the user's own environment sets `SUDO_ASKPASS`, sudo uses that helper instead.
+- With `allowSubagents` on, a subagent's reason and task are text a model wrote, possibly under prompt injection. The dialog labels the reason as unchecked, keeps each on one bounded line and shows no control characters (§ Approval dialog). A long line still wraps, so its tail can start a screen line.
+- A subagent's and another loop's Bash calls with the identical command, running at once, can't be told apart: the request is unmatched, and the dialog names no subagent.
 - Once an approved sudo has authenticated, sudo's own credential cache lets another sudo in the same Bash run (only that run, [gotchas](./gotchas.md#sudos-credential-cache-stays-inside-one-bash-call-verified-2026-10-27)) skip the password. The shim passes `-k`, so only a sudo that skips the shim can use the cache.
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
 - A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). D28 arms D21 only after a verified shim request from a matched run, which shows that a bare `sudo` reaches the shim.
@@ -41,23 +43,24 @@ Residual risks:
 
 `session.start` in `hooks/register.ts`:
 1. Learns Claude Code's pid (the `$PPID` of a `$.process.run` child) and sets the dir to `$XDG_RUNTIME_DIR/doorman/<claude pid>/`. With no `XDG_RUNTIME_DIR`, doorman stays off and sudo behaves as it would without it.
-2. Sets, with `$.env.set`:
+2. Keeps `isInteractive`, whether a person is at the prompt, for the gate (§ Gate).
+3. Sets, with `$.env.set`:
    - `PATH`: prepends `<root>/bin`, unless it's already there. This reaches every Bash call (verified 2026-10-28);
    - `DOORMAN_DIR`;
    - `DOORMAN_WAIT`, the requester's watchdog in seconds: twice the prompt timeout plus a margin, so the prompt's own timeout answers first, even for a request asked late.
 
    `SUDO_ASKPASS` is not set globally. Only the shim sets it, for the sudo it execs. A sudo that skips the shim then fails as it would anyway ("a terminal is required"), before PAM, instead of costing a faillock strike.
-3. Reads, once:
+4. Reads, once:
    - the user (`id -un`), for `faillock --user`;
    - the local zone (`date +%z`), for the approval question's answer-by time;
    - `/etc/security/faillock.conf`;
    - `/proc/sys/kernel/yama/ptrace_scope`, where 0 or a missing file turns remembering off (D15).
 
    With `rememberAcrossSessions` on, it then probes the keyring by looking up an entry nobody stores (`probeArgv`), so a locked keyring shouldn't raise its unlock dialog at start **(unverified on a locked keyring)**. If `secret-tool` or the service is missing, it says so once and goes on as if the option were off.
-4. Clears a prompt left in `$.state` by the module before a reload, and closes the pane.
-5. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
-6. Ticks once a second while requests wait, a remembered password can expire, approved plans exist, or a sudo that was sent a password is still running. Each tick handles timeouts and the countdown, forgets an expired password, and reports processes that have gone (`onGone`).
-7. Adds no system-prompt note (D12).
+5. Clears a prompt left in `$.state` by the module before a reload, and closes the pane.
+6. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
+7. Ticks once a second while requests wait, a remembered password can expire, approved plans exist, or a sudo that was sent a password is still running. Each tick handles timeouts and the countdown, forgets an expired password, and reports processes that have gone (`onGone`).
+8. Adds no system-prompt note (D12).
 
 ## Request protocol
 
@@ -110,17 +113,22 @@ A line that isn't strict returns no findings and is never sudo-only.
 | Classifier finds | Caller | Result |
 |:---|:---|:---|
 | `su`, `pkexec`, `run0` or `doas` as a command word of a strict line | anyone | deny: `SU_FAMILY_DENY` in `hooks/gate.ts`, which points to sudo |
-| sudo, in a strict line | subagent or teammate (`agentId` set) | deny: `SUBAGENT_DENY` in `hooks/gate.ts` |
-| sudo, in a strict line | `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: `NO_PERSON_DENY` in `hooks/gate.ts` |
-| `isSudoOnly` (`sudo pacman -S foo`, `sudo a && sudo b`; not `sudo -i` or `sudo bash …`) | main loop with a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
-| anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), not strict, or nothing | main loop with a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
+| sudo, in a strict line | subagent or teammate (`agentId` set), `allowSubagents` off | deny: `SUBAGENT_DENY` in `hooks/gate.ts` |
+| sudo, in a strict line | subagent or teammate, `allowSubagents` on, session not interactive (`session.start`'s `isInteractive`) | deny: `NO_PERSON_DENY` |
+| sudo, in a strict line | main loop with `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: `NO_PERSON_DENY` in `hooks/gate.ts` |
+| `isSudoOnly` (`sudo pacman -S foo`, `sudo a && sudo b`; not `sudo -i` or `sudo bash …`) | a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
+| anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), not strict, or nothing | a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
+
+"A person to ask" is the main loop with `approver` `person`, or with `allowSubagents` on, a subagent in an interactive session. A subagent's `approver` isn't used: the types say a background one has none. On 2.1.355 an interactive session gives a background subagent `approver: person` (seen live 2026-12-22).
+
+What the engine does with a background subagent's `ask` (seen live 2026-12-22, 2.1.355): in default mode its permission dialog opens in the main session, marked "from the <type> agent"; in auto mode the classifier decides. The D21 upgrade skips either, as in the main loop. Before doorman is armed (D28), a first sudo-only command gets the engine's dialog and then doorman's.
 
 A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set on the verdict. That can't be told apart from the Bash tool's own safety ask, which also sets none of them; D21 then overrides it as well. The strict grammar has no `$`, so the Bash tool's "a variable can't be checked" ask can't arise there. The D21 upgrade also needs doorman armed (D28) and no `ceiling: 'ask'`. A verdict a user's rule, a PreToolUse hook, a setting or another plugin decided is kept as it is. doorman never turns a `deny` into anything else.
 
 ## Call recorder (`tool.call`, Bash)
 
 - Leaves the command unchanged (a rewrite would reach the permission dialog and rules, D18).
-- Records `{ command, agentId, found: classify(command).found }` under the call's `tool_use_id`, then awaits `next(e)`.
+- Records `{ command, description, agentId, found: classify(command).found }` under the call's `tool_use_id`, then awaits `next(e)`.
 - When the call ends, drops the record and calls the broker's `onRunEnd`.
 - The records are a module variable, so a hot reload forgets them. Requests during the calls running then are unmatched, and get their own prompt.
 
@@ -148,7 +156,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **Approving covers the run.** A later request in the same run is approved without a prompt only when its argv equals a sudo the classifier listed. The classifier lists sudos only for strict lines, whose words are all static. Anything else gets its own prompt (strict): a sudo the classifier didn't list (such as one inside a script), or one from a different run.
 - **A deny or timeout covers the run.** Every later request in that run, queued or new, is denied with the same note (D21).
 - **Unmatched requests** (the run can't be matched, or has ended) are shown as such and need their own approval.
-- **A subagent's run** is denied (D5).
+- **A subagent's run** is denied unless `allowSubagents` is on (D5). The broker checks this itself, since the gate sees strict lines only. The gate reads the same field (`broker.allowSubagents`). With it on, a subagent's run is asked like any other, one approval per run included.
 - **Timeouts:** the `timeoutSeconds` option (§ Options, D27), counted from a request's arrival. A request asked only after others, such as from parallel Bash calls, gets a full timeout from when it's asked, but at most twice the timeout from its arrival (`promote` in `hooks/broker.ts`, user, 2026-10-30). The requester's watchdog allows for that. Claude's Bash timeout still bounds a waiting call: when it ends the call, its requests are dismissed (run end).
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.
 - **Approve:** the shim gets `exec` and runs the real sudo with `-A -k`. If sudo asks for a password, § Password says where it comes from.
@@ -216,13 +224,17 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`. It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
 - **Shows,** in short lines, since it's read on a phone too (user, 2026-10-30):
   - `$ sudo …`;
-  - "Claude ran: …", left out when it only repeats the `$` line, or "Not matched to a Bash command". Claude wrote that command, so its newlines become ⏎ and it can't pass for doorman's own lines. `askedPromptId` reads the request number from the last line only;
+  - for a subagent's or teammate's command (`subagentOf` in `hooks/register.ts`, from `$.agent.list()`):
+    - "From a subagent (<type>), task: <the Agent call's description>", or "From a subagent that is no longer listed.";
+    - "Its reason, in its own words, not checked by doorman: <the Bash call's `description`>", or "It gave no reason.";
+  - "Claude ran: …" ("The subagent ran: …" for a subagent), left out when it only repeats the `$` line, or "Not matched to a Bash command";
   - "Covers: …" when the command has more than one sudo;
   - a lock line when pam_faillock has locked the account;
   - "Password: remembered." or "Password, if sudo asks: type it at the computer.";
   - "Other: a deny reason for Claude, never your password.";
   - "N more sudo request(s) wait after this one." when others are queued. One dialog at a time, so parallel Bash calls are asked one by one (user, 2026-10-30);
   - "Run as root? (#N, answer by HH:MM:SS)". The dialog is never redrawn, so it gives a clock time rather than a countdown that wouldn't move. The zone is read once in `session.start` with `date +%z`.
+- **Text a model wrote** (the command, `sudo`'s arguments, a subagent's type, task and reason) can't add a line or pass for doorman's: line breaks show as ⏎ and other control and format characters as � (`oneLine` in `hooks/pane.tsx`). The type, task and reason also have their spaces collapsed and their length capped (`snippet`). `askedPromptId` reads the request number from the last line only.
 - **The number** tells this question from a dialog an earlier request left up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which forgets it (`onForget` in `hooks/broker.ts`) and approves, so sudo's prompt takes a fresh one.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
@@ -262,7 +274,9 @@ Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register
 | `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run. Off whatever the value when `/proc/sys/kernel/yama/ptrace_scope` is 0 or missing (D15) |
 | `rememberAcrossSessions` | off | Save the password in the Secret Service keyring with `secret-tool` (§ Saved password). The description carries the warning |
 
-A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped. Later: `allowSubagents` (default off).
+| `allowSubagents` | off | Ask a subagent's or teammate's sudo in the main session's dialog instead of denying it (§ Gate, § Approval dialog) |
+
+A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped.
 
 ## Out of scope
 
