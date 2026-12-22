@@ -62,7 +62,6 @@ Residual risks:
 5. Clears a prompt left in `$.state` by the module before a reload, and closes the pane.
 6. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
 7. Ticks once a second while requests wait, a remembered password can expire, approved plans exist, or a sudo that was sent a password is still running, or a background call that asked for sudo is. Each tick handles timeouts and the countdown, forgets an expired password, and reports processes that have gone (`onGone`, `endBackground`).
-8. Adds no system-prompt note (D12).
 
 ## Request protocol
 
@@ -145,6 +144,7 @@ A plain mode `ask` is one with none of `rule`, `hook`, `setting` or `plugin` set
 
 Every refusal is one line, since the scripts read one: what happened, whose decision it was, that sudo didn't run, and the next step. A note never invites a workaround (a full path, `-S`, `su`, a password in the chat, resetting the lock), and must also read well to a person who ran the sudo with `!`. The texts are in `hooks/broker.ts`, `hooks/gate.ts`, `hooks/shim-plan.ts`, `hooks/register.ts` and `bin/`.
 
+- **In the system prompt** (D38), as the section `doorman:sudo` from the `prompt.compose` hook (`CAN_USE_SUDO` in `hooks/register.ts`): that Claude can use plain sudo, only when the task really needs root, and that the user approves each command. Left out where a sudo would be refused or nobody would check it: before doorman has started, with nobody at the prompt, with `dangerouslyAutoApprove` on, and for a teammate while `allowSubagents` is off. Subagents never get it, since their prompt is their own (gotchas § Mod API).
 - **For the rest of a refused run** a sudo gets its own wording ("the user denied another sudo in this command, so this one was not run either"), as nobody was asked about it.
 - **Beside a call's result** (D36), as `context` from the `tool.call` hook (`notesAfter` in `hooks/register.ts`), for a call that ended in the foreground. Claude reads it and the user doesn't see it. Context other hooks added is kept.
   - After the first sudo that really ran, once per session and loop: that nothing is cached and each new sudo asks. A sudo ran if it ended without wanting a password, or accepted the one it got (`ran` in `hooks/broker.ts`).
@@ -218,7 +218,7 @@ With `deny = 1` in `faillock.conf` every try is the last, so remembering has no 
 - Only a single password prompt is supported. A second one from the same sudo, such as a one-time code, is taken for a rejected password.
 - A password containing a braille character (U+2801 to U+28FF) confuses the mask (`unmask` in `hooks/pane.tsx`), so sudo gets a wrong password and asks again.
 - A render that lands after newer keystrokes could redraw fewer cells, and the next change would then drop the characters in between **(unverified: depends on how the engine reconciles `value`)**.
-- The same-user race in § Verification's residual. An open item would tell Claude, through the mod's system prompt, never to touch doorman's FIFOs; that needs D12 revisited ([DOCS.md § Current state](./DOCS.md#current-state)).
+- The same-user race in § Verification's residual. An open item would tell Claude, in the system prompt, never to touch doorman's FIFOs ([DOCS.md § Current state](./DOCS.md#current-state)).
 
 **Other plugins:** the password crosses `$.process.run`'s stdin and stdout (the saved password's lookup) and the pane's `ui.input`, which are events another installed plugin can hook (gotchas § Mod API).
 
