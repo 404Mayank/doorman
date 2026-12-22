@@ -106,7 +106,7 @@ check 'pass runs sudo unchanged' $?
 kill "$listener"
 wait "$listener" 2>/dev/null
 "$bin/sudo" id -u >"$tmp/o" 2>"$tmp/e"
-[ $? -eq 1 ] && grep -q "doorman isn't running" "$tmp/e"
+[ $? -eq 1 ] && grep -q 'doorman has stopped' "$tmp/e"
 check 'without its listener, sudo is refused with the reason' $?
 
 exec 5<&-
