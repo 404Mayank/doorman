@@ -14,7 +14,7 @@
 
 v1 is built (2026-12-22, version 0.1.2): approval, the password pane, remembering, the lockout rules, the keyring option (D16), sudo for subagents (D5), background calls (D34) and packaging. The findings of two Opus security reviews are fixed (D31 to D36).
 
-What the user asked of v1 (2026-12-22): "make sure its use is generilzable across at the very least across linux platforms running CC so other people can use it when released", with at most 3 distros tested. The GitHub repo is private for now. The desktop app and VS Code are left out for now: "say so in readme that this has only been tested in CLI claude code, maybe in the future" (2026-12-22).
+What the user asked of v1 (2026-12-22): "make sure its use is generilzable across at the very least across linux platforms running CC so other people can use it when released", with at most 3 distros tested. The GitHub repo is public since 2026-12-22. The desktop app and VS Code are left out for now: "say so in readme that this has only been tested in CLI claude code, maybe in the future" (2026-12-22).
 
 **How it was checked:**
 
@@ -24,7 +24,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 | In a terminal with a real model, no password typed: approve, deny, deny reason, Esc, both timeouts, interrupt at the password pane, background, subagents with the option off and on, a subagent asking while the main session is idle, parallel calls, narrow terminal | by hand in tmux | 2026-12-22, 2.1.355 |
 | With the user's password: typed, remembered, wrong then right, a thief on the reply FIFO, the canary reaching no file, Remote Control on Android | by hand | 2026-10-30, 2.1.312 |
 | With the user's password on v1: typed, remembered, two wrong ones stopped, then accepted; the keyring option (saved, and read by a new session) with gnome-keyring; approving from the phone | by hand | 2026-12-22, 2.1.355 |
-| Installing from a local folder and from the private GitHub repo | by hand | 2026-12-22 |
+| Installing from a local folder and from GitHub, with no login | by hand | 2026-12-22 |
 
 **Still open:**
 - Seen once on 2026-12-22 and not maintained:
@@ -37,7 +37,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 - A way to close a leftover approval dialog: [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) was closed as stale on 2026-12-10, so it needs a new issue.
 - Whether to tell Claude, through the system prompt, never to read doorman's FIFOs. That reverses D12, and it wouldn't stop a program that means to (spec § Security model).
 
-**Going public:** upload `assets/logo/social-preview.png` in the repo's settings. The history stays as it is: old commits hold only minor details of the dev machine (user, 2026-12-22: "i doubt they matter that much"). claude.ai's plugin directory refuses plugins with files in `bin/`.
+**To do by hand:** upload `assets/logo/social-preview.png` in the repo's settings. The history was published as it is: old commits hold only minor details of the dev machine (user, 2026-12-22: "i doubt they matter that much"). claude.ai's plugin directory refuses plugins with files in `bin/`.
 
 **CI** (`.github/workflows/`): `ci.yml` runs everything but the containers on each push and pull request, and releases a new `version` from `main`. `e2e.yml` runs the container tests when the code changes, and weekly against the newest Claude Code.
 
