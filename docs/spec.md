@@ -162,12 +162,21 @@ Approval holds no password. If sudo then asks and none is held, the password pan
 
 **Wrong password:** sudo calls the helper again from the same pid. doorman drops the held password, including the remembered one, and asks again, with "wrong password". It never answers automatically after that. A third call from that pid is stopped without asking (D29).
 
+**Last try** (D31): when one more wrong password would lock the account (`isLastTry` in `hooks/faillock.ts`):
+- a retry is stopped instead of asked;
+- a new password request always opens the pane, with "Last try: a wrong password locks sudo." A remembered or run-held password is neither offered nor sent;
+- the count is read again when the user approves in the pane. If it became the last try since the pane opened, nothing is sent: the pane stays with the warning and takes the password again. A retry, or an account locked by then, is stopped.
+
+With `deny = 1` in `faillock.conf` every try is the last, so remembering has no effect.
+
 **Stopping a sudo that waits for a password** (D29): whenever the askpass helper fails, it prints the note and then kills its parent with `kill -KILL`, but only while that parent is still the real sudo (`comm` is `sudo`, effective uid 0). That's `fail` in `bin/doorman-askpass`. A failing helper alone would cost a faillock strike. This covers every failure: the retry limit, a cancel, a timeout, a run that ends, a locked account, an unverified request, and the helper's own watchdog.
 
 **Lockout check:** before asking for a password, doorman checks `faillock --user $USER`. If the account is locked, it says so instead of collecting a password that would be rejected. `hooks/faillock.ts` reads `/etc/security/faillock.conf`, falling back to pam_faillock's defaults, but not the `pam_faillock.so` arguments in `/etc/pam.d` (gotchas § pam_faillock).
 
 **Residuals:**
-- A run with two sudos can still reach 3 strikes: each sudo pid gets one retry. The "wrong passwords left" line warns before the last one.
+- The user can still lock the account by mistyping under the last-try warning.
+- A password sent to one sudo counts only once PAM rejects it. Parallel sudos given wrong passwords before that can together pass the last try unwarned.
+- Where `faillock` can't be read, there is no last-try check, only the limit of two tries per sudo.
 - A password containing a braille character (U+2801 to U+28FF) confuses the mask (`unmask` in `hooks/pane.tsx`), so sudo gets a wrong password and asks again.
 - A render that lands after newer keystrokes could redraw fewer cells, and the next change would then drop the characters in between **(unverified: depends on how the engine reconciles `value`)**.
 - The same-user race in § Verification's residual. An open item would tell Claude, through the mod's system prompt, never to touch doorman's FIFOs; that needs D12 revisited (DOCS.md, open checks).
@@ -202,7 +211,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
   - "sudo needs your password", or "Wrong password: one more try" on a retry, with the seconds left and how many requests wait behind it;
   - `$ sudo …` (the approved argv), and "Claude ran: …" in dim when it says more than that line;
   - "Asked by: the real sudo, pid N" in dim (D9);
-  - the wrong passwords left once some are used.
+  - the wrong passwords left once some are used, or the last-try warning (§ Password).
 - **Takes:**
   - a masked field labelled "Password", whose Enter hint reads "approve" (`submitLabel`);
   - Approve and Deny buttons, plus Forget password while one is remembered (a queued prompt from before it was).

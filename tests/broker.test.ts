@@ -262,6 +262,30 @@ describe('held passwords do not outlive their use (review, 2026-10-30)', () => {
     expect(ask(broker, 51, 11, ['b'])).toEqual([])
     expect(broker.queue.map(one => [one.kind, one.sudoPid])).toEqual([['password', 10], ['password', 11]])
   })
+  test('a second wrong password is not sent again, by the same run or a later one', () => {
+    const both = run('sudo a && sudo b')
+    const { broker } = approve(createBroker({ rememberMs: 60_000 }), { args: ['a'], run: both })
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    ask(broker, 50, 10, ['a'])
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 1)
+    ask(broker, 50, 10, ['a'])
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'worse' }, 2)
+    expect(ask(broker, 50, 10, ['a'])[0]?.text).toContain('wrong password twice')
+    expect(broker.remembered).toBeUndefined()
+    onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 3, timeoutMs: T })
+    expect(ask(broker, 51, 11, ['b'], 3)).toEqual([])
+    expect(head(broker)).toMatchObject({ kind: 'password', sudoPid: 11, isRetry: false })
+  })
+  test('a wrong password that locked the account is forgotten too', () => {
+    const { broker } = approve(createBroker({ rememberMs: 60_000 }))
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 0)
+    ask(broker, 50, 10, ['true'])
+    const lock = { kind: 'locked', until: 60_000 } as const
+    const replies = onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
+    expect(replies[0]?.text).toContain('locked by pam_faillock')
+    expect(broker.remembered).toBeUndefined()
+    expect(broker.verdicts.get('run:sudo true')).toEqual({ kind: 'approved' })
+  })
   test('a retry is not answered from a remembered password either', () => {
     const { broker } = approve(createBroker({ rememberMs: 60_000 }))
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'old' }, 0)
@@ -316,5 +340,70 @@ describe('a request asked after others (parallel Bash calls)', () => {
   })
   test('a request asked at once keeps its first deadline', () => {
     expect(head(two())?.expiresAt).toBe(T)
+  })
+})
+
+describe('the last try before pam_faillock locks', () => {
+  const left = (count: number) => ({ kind: 'open', left: count }) as const
+  const ask = (broker: ReturnType<typeof createBroker>, lock?: Parameters<typeof onPassword>[1]['lock']) =>
+    onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
+  const approved = () => {
+    const { broker } = approve(createBroker({ rememberMs: 60_000 }))
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    return broker
+  }
+  const enter = (broker: ReturnType<typeof createBroker>, password: string | undefined, lock?: Parameters<typeof onAnswer>[4]) =>
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password }, 3, lock)
+
+  test('a wrong password is retried while two tries are left, and stopped at one', () => {
+    const retried = approved()
+    ask(retried, left(3))
+    enter(retried, 'bad', left(3))
+    expect(ask(retried, left(2))).toEqual([])
+    expect(head(retried)).toMatchObject({ isRetry: true })
+
+    const stopped = approved()
+    ask(stopped, left(2))
+    enter(stopped, 'bad', left(2))
+    expect(ask(stopped, left(1))[0]?.text).toContain('one more could lock the account')
+    expect(head(stopped)).toBeUndefined()
+    expect(stopped.remembered).toBeUndefined()
+  })
+  test('neither a remembered nor a run-held password is sent on it: a typed one is', () => {
+    const broker = approved()
+    broker.remembered = { password: 'old', until: 60_000 }
+    broker.verdicts.set('run:sudo true', { kind: 'approved', password: 'old' })
+    expect(ask(broker, left(1))).toEqual([])
+    expect(enter(broker, 'typed', left(1))).toEqual([{ fifo: 'r.50', text: 'ok\ntyped', pid: 50 }])
+  })
+  test('an approval without a typed password sends no remembered one', () => {
+    const broker = approved()
+    ask(broker, left(1))
+    broker.remembered = { password: 'old', until: 60_000 }
+    expect(enter(broker, undefined, left(1))).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user' }])
+  })
+  test('a prompt that became the last try while it waited is kept, then takes the password', () => {
+    const broker = approved()
+    ask(broker, left(3))
+    expect(enter(broker, 'pw', left(1))).toEqual([])
+    expect(head(broker)).toMatchObject({ kind: 'password', lock: left(1) })
+    expect(broker.remembered).toBeUndefined()
+    expect(enter(broker, 'pw', left(1))).toEqual([{ fifo: 'r.50', text: 'ok\npw', pid: 50 }])
+  })
+  test('a retry that became the last try, or a prompt whose account got locked, is stopped', () => {
+    const retry = approved()
+    ask(retry, left(3))
+    enter(retry, 'bad', left(3))
+    ask(retry, left(2))
+    expect(enter(retry, 'pw', left(1))[0]?.text).toContain('one more could lock the account')
+
+    const locked = approved()
+    ask(locked, left(3))
+    expect(enter(locked, 'pw', { kind: 'locked', until: 60_000 })[0]?.text).toContain('locked by pam_faillock')
+  })
+  test('a cancel still denies', () => {
+    const broker = approved()
+    ask(broker, left(3))
+    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3, left(1))).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user' }])
   })
 })

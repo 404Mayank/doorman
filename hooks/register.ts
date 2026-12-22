@@ -5,7 +5,7 @@ import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPa
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
-import { lockState, parseFaillock, parseFaillockConf } from './faillock'
+import { isLastTry, lockState, parseFaillock, parseFaillockConf } from './faillock'
 import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
 import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
@@ -127,11 +127,11 @@ const syncUi = async () => {
           expiresAt: prompt.expiresAt,
           isRetry: prompt.isRetry,
           waiting: broker.queue.length - 1,
-          isPasswordHeld: isHeld(broker, now),
+          isPasswordHeld: isHeld(broker, now) && !isLastTry(lock),
           sudoPid: prompt.sudoPid,
           // $.state holds JSON, which has no Infinity.
           lockedUntil: lock?.kind !== 'locked' ? undefined : lock.until === Infinity ? 'reset' : lock.until,
-          triesLeft: lock?.kind === 'open' && lock.left !== undefined && lock.left < (account?.conf.deny ?? 0) ? lock.left : undefined,
+          triesLeft: lock?.kind === 'open' && lock.left !== undefined && (isLastTry(lock) || lock.left < (account?.conf.deny ?? 0)) ? lock.left : undefined,
         }
   await io.setView(view, now)
   const passwordId = prompt?.kind === 'password' ? prompt.id : undefined
@@ -212,7 +212,8 @@ const handleRequest = async (line: string) => {
 
 const answer = async (promptId: number, reply: { approve: true; password?: string } | { deny: string }) => {
   if (io === undefined) return
-  await send(onAnswer(broker, promptId, reply, await io.now()))
+  const now = await io.now()
+  await send(onAnswer(broker, promptId, reply, now, await lockNow(now)))
   await syncUi()
 }
 

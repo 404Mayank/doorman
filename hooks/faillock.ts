@@ -6,6 +6,9 @@ export type FaillockConf = { deny: number; failIntervalMs: number; unlockMs: num
 /** `until` is Infinity while only `faillock --reset` unlocks. `left` is absent when nothing locks. */
 export type Lock = { kind: 'locked'; until: number } | { kind: 'open'; left?: number }
 
+/** One more wrong password locks the account. */
+export const isLastTry = (lock: Lock | undefined) => lock?.kind === 'open' && lock.left === 1
+
 // pam_faillock's documented defaults (faillock.conf(5)).
 const DEFAULTS: Record<string, number> = { deny: 3, fail_interval: 900, unlock_time: 600 }
 

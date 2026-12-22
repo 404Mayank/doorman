@@ -145,7 +145,7 @@ export const registerUi = (on: On, actions: Actions) => {
         <Text>$ {shellText(['sudo', ...prompt.argv])}</Text>
         {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>Claude ran: {prompt.command}</Text>}
         {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, pid {prompt.sudoPid}</Text>}
-        {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.</Text>}
+        {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft === 1 ? 'Last try: a wrong password locks sudo.' : `${prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.`}</Text>}
         {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}
         {takesPassword && !e.props.isFocused && <Text bold>Press ctrl+x then Tab (or click here) before typing: your keys go to Claude until then.</Text>}
         {takesPassword && e.props.isFocused && (

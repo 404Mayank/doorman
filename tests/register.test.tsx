@@ -340,6 +340,26 @@ describe('a sudo that needs a password', () => {
     expect(replyTo(world, 50)[0]).toContain('locked by pam_faillock')
   })
 
+  test('on the last try the remembered password is not offered or sent', async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE, APPROVE] })
+    await asked($, on, world, TWO)
+    world.faillock = FAILLOCK_HEADER + LOCKED_ROW + LOCKED_ROW
+    // The first prompt was shown before those failures: it stays, with the warning.
+    await typePassword($, 'pw')
+    expect(replyTo(world, 50)).toEqual([])
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /Last try: a wrong password locks sudo/ })).toBeDefined()
+    await ui.unmount()
+    await typePassword($, 'pw')
+    await settle($)
+    expect(replyTo(world, 50)).toEqual(['ok\npw\n'])
+    expect(world.asked[1]?.question).not.toContain('remembered')
+    expect(world.asked[1]?.options).toEqual([DENY, APPROVE])
+    expect(replyTo(world, 51)).toEqual([])
+    await typePassword($, 'pw')
+    expect(replyTo(world, 51)).toEqual(['ok\npw\n'])
+  })
+
   test('an empty Enter at a password prompt keeps it open', async ($, on) => {
     const world = flowWorld({ answers: [APPROVE] })
     await asked($, on, world)

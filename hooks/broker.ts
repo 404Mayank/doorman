@@ -2,6 +2,7 @@
 // facts they verified through /proc and the time, and perform the replies it returns.
 
 import type { Found } from './classify'
+import { isLastTry } from './faillock'
 import type { Lock } from './faillock'
 import { SUBAGENT_DENY } from './gate'
 import { planShim } from './shim-plan'
@@ -21,7 +22,7 @@ export type Prompt = {
   run?: Run
   /** For a password prompt: the real sudo asking. */
   sudoPid?: number
-  /** pam_faillock's state when the request arrived, if it was checked. */
+  /** pam_faillock's state when the request arrived, or when the user last answered it, if it was checked. */
   lock?: Lock
   arrivedAt: number
   expiresAt: number
@@ -64,6 +65,7 @@ const TIMED_OUT = 'doorman: approval timed out'
 const RUN_ENDED = 'doorman: the Bash command ended'
 const NOT_VERIFIED = 'doorman: this password request did not come from a sudo doorman approved.'
 const TWICE_WRONG = 'doorman: wrong password twice; doorman stopped sudo before a third try could lock the account.'
+const LAST_TRY = 'doorman: wrong password; doorman stopped sudo because one more could lock the account. Check with the user before running it again.'
 const lockedNote = (until: number, now: number) =>
   until === Infinity
     ? 'doorman: your account is locked by pam_faillock until `faillock --reset` is run; sudo would reject even the right password.'
@@ -145,10 +147,16 @@ export const onAnswer = (
   promptId: number,
   answer: { approve: true; password?: string } | { deny: string },
   now: number,
+  lock?: Lock,
 ): Reply[] => {
   const index = broker.queue.findIndex(item => item.id === promptId)
   const item = broker.queue[index]
   if (item === undefined) return []
+  // Another sudo may have used up tries since this prompt was shown. If this became the
+  // last one, the prompt stays, now with the warning, and takes the password again.
+  const wasLastTry = isLastTry(item.lock)
+  if (lock !== undefined) item.lock = lock
+  if (item.kind === 'password' && 'approve' in answer && !item.isRetry && !wasLastTry && isLastTry(item.lock)) return []
   broker.queue.splice(index, 1)
   // Whatever happens below, the next request is asked from now.
   try {
@@ -162,7 +170,9 @@ const answerItem = (broker: Broker, item: Queued, answer: { approve: true; passw
 
   if (item.kind === 'password') {
     if ('deny' in answer) return [deny(item.fifo, deniedNote(answer.deny))]
-    const password = answer.password ?? (isHeld(broker, now) ? broker.remembered?.password : undefined)
+    if (item.lock?.kind === 'locked') return [deny(item.fifo, lockedNote(item.lock.until, now))]
+    if (item.isRetry && isLastTry(item.lock)) return [deny(item.fifo, LAST_TRY)]
+    const password = answer.password ?? (isHeld(broker, now) && !isLastTry(item.lock) ? broker.remembered?.password : undefined)
     if (password === undefined || item.sudoPid === undefined) return [deny(item.fifo, deniedNote(''))]
     if (answer.password !== undefined) {
       remember(broker, answer.password, now)
@@ -207,17 +217,20 @@ export const onPassword = (
   const isPlanned = plan !== undefined && expected !== undefined && expected.length === sudoArgs.length && expected.every((word, index) => word === sudoArgs[index])
   if (!isRealSudo || !holdsFifo || !isPlanned) return [deny(fifo, NOT_VERIFIED)]
 
+  // Asking again means sudo rejected the last one: forget it before any return below.
   const last = broker.sent.get(sudoPid)
+  const isRetry = last !== undefined
+  if (isRetry) forgetWrong(broker, last.password)
   // One retry at most: each wrong try is a faillock strike (D29).
   if ((last?.count ?? 0) >= 2) return [deny(fifo, TWICE_WRONG)]
   if (lock?.kind === 'locked') return [deny(fifo, lockedNote(lock.until, now))]
 
-  const isRetry = last !== undefined
-  if (isRetry) forgetWrong(broker, last.password)
-  // A retry is never answered by itself.
+  if (isRetry && isLastTry(lock)) return [deny(fifo, LAST_TRY)]
+
+  // Neither a retry nor the last try before a lock is answered by itself.
   const verdict = plan.run === undefined ? undefined : broker.verdicts.get(plan.run.id)
   const runPassword = verdict?.kind === 'approved' ? verdict.password : undefined
-  const password = isRetry ? undefined : (broker.passwords.get(sudoPid) ?? runPassword ?? (isHeld(broker, now) ? broker.remembered?.password : undefined))
+  const password = isRetry || isLastTry(lock) ? undefined : (broker.passwords.get(sudoPid) ?? runPassword ?? (isHeld(broker, now) ? broker.remembered?.password : undefined))
   if (password !== undefined) return [sendPassword(broker, { pid, fifo, sudoPid }, password)]
   broker.queue.push({ id: broker.nextId++, kind: 'password', pid, fifo, argv: plan.kept, drop: [], run: plan.run, sudoPid, lock, arrivedAt: now, expiresAt: now + timeoutMs, timeoutMs, isAsked: broker.queue.length === 0, isRetry })
   return []

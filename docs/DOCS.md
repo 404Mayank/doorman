@@ -69,6 +69,8 @@ Gate check in a live auto-mode session (2026-10-28): `echo sudo` and a git commi
 The design in [spec.md](./spec.md) is agreed (decisions in [decisions.md](./decisions.md)).
 
 Checks still to run against the real thing:
+- The last-try rules (D31) and forgetting a second wrong password: covered by tests only (2026-12-22).
+- A live session on Claude Code 2.1.355. The tests, the type check and `evalText` on a real Bash call's cmdline pass there (2026-12-22).
 - Matching a top shell to its Bash call works live for single calls (2026-10-28). Parallel Bash calls with sudo each got their own prompt, asked one at a time (2026-10-30). Not yet checked: whether each prompt showed the right "Claude ran". Identical commands in parallel are unmatched by design (D18).
 - How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
