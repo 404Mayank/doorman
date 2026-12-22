@@ -1,13 +1,9 @@
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-wordmark-on-dark.svg">
-  <img src="assets/logo/logo-wordmark.svg" alt="doorman" height="72">
-</picture>
-
-<br><br>
-
-</div>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-wordmark-on-dark.svg">
+    <img src="assets/logo/logo-wordmark.svg" alt="doorman" height="72">
+  </picture>
+</p>
 
 **Claude asks for sudo. You decide, command by command.**
 
