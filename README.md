@@ -5,7 +5,7 @@
   <img src="assets/logo/logo-wordmark.svg" alt="doorman" height="72">
 </picture>
 
-<br>
+<br><br>
 
 </div>
 
