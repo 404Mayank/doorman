@@ -26,6 +26,8 @@ const wrapper = (command: string) =>
 
 type World = {
   replies: { fifo: string; text: string; via?: string }[]
+  /** The variables set and the processes run (`run`), in order. */
+  steps: string[]
   root: string
   /** What the plugin's own path resolves to, when it is a symlink. */
   realRoot?: string
@@ -110,7 +112,10 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   world.clock = clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' } as Record<string, string>)[e.name] }))
-  on('env.set', () => ({ value: {} }))
+  on('env.set', (_, e) => {
+    world.steps.push(e.name)
+    return { value: {} }
+  })
   on('ui.log', (_, e) => {
     world.logs.push(e.text)
     return { value: undefined }
@@ -119,10 +124,10 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   // The engine's own drawing of the question dialog.
   on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 0 }))
   on('process.run', (_, e) => {
+    world.steps.push('run')
     if (e.argv[0] === 'sh' && e.argv[3] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
-    if (e.argv[0] === 'sh' && e.argv[3] === undefined) return ran(e.argv[2]?.includes('PPID') ? '100\n' : '/run/user/1000\n')
+    if (e.argv[0] === 'sh' && e.argv[2]?.includes('PPID')) return ran(`${world.realRoot ?? e.argv[4]}\n100\n/run/user/1000\n`)
     if (e.argv[0] === 'id') return ran('tester\n')
-    if (e.argv[0] === 'readlink') return ran(`${world.realRoot ?? e.argv[2]}\n`)
     // Claude Code's children.
     if (e.argv[3] === 'children') return ran(world.goneShells?.has(8) ? '' : '/proc/8/status\n')
     if (e.argv[0] === 'date') return ran('+0530\n')
@@ -174,7 +179,7 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   on('ui.close', () => ({ value: undefined }))
 }
 
-const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], root: '', answers: [], asked: [], opened: [], secrets: [], logs: [], ...extra })
+const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], steps: [], root: '', answers: [], asked: [], opened: [], secrets: [], logs: [], ...extra })
 
 // One request from pid 10, whose cmdline the test gives.
 const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World, start?: Promise<void>, onReply?: () => void) => {
@@ -1279,6 +1284,11 @@ describe('session start', () => {
     await oneRequest($, on, world, () => '/bin/sh\0/real/doorman/bin/sudo\0true\0')
     expect(world.root).toBe('/real/doorman')
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
+  })
+  test('stands in front of sudo after one process, before anything slower, and names its directory first', async ($, on) => {
+    const world = flowWorld()
+    await asked($, on, world, [])
+    expect(world.steps.slice(0, 4)).toEqual(['run', 'DOORMAN_DIR', 'DOORMAN_WAIT', 'PATH'])
   })
   const said = (world: World) => world.logs.filter(line => line.includes('ptrace_scope'))
   test('says once when ptrace_scope turns remembering off', async ($, on) => {

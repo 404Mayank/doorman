@@ -5,6 +5,12 @@
 doorman_ask() {
   DOORMAN_STATUS=deny
   DOORMAN_NOTE=
+  # The mod sets DOORMAN_DIR before its listener is up: a sudo typed right after the start waits for it.
+  doorman_tries=100
+  while [ ! -s "$DOORMAN_DIR/listener.pid" ] && [ "$doorman_tries" -gt 0 ]; do
+    sleep 0.1
+    doorman_tries=$((doorman_tries - 1))
+  done
   if ! { [ -p "$DOORMAN_DIR/req" ] && kill -0 "$(cat "$DOORMAN_DIR/listener.pid" 2>/dev/null)" 2>/dev/null; }; then
     DOORMAN_NOTE="doorman has stopped, so sudo was not run. Ask the user to restart Claude Code; don't call sudo another way."
     return 0

@@ -130,7 +130,7 @@ doorman makes sure you see a `sudo` before it runs, and keeps your password out 
 
 **What it doesn't do:**
 
-- **It can be skipped.** `/usr/bin/sudo` by full path, a script that resets `PATH`, or an alias or function named `sudo` gets no doorman question. Without a terminal such a `sudo` normally fails. It still runs if the command is `NOPASSWD`, or if you have set `SUDO_ASKPASS` yourself.
+- **It can be skipped.** `/usr/bin/sudo` by full path, a script that resets `PATH`, or an alias or function named `sudo` gets no doorman question. Nor does a `!` command you type in the first moment, while Claude Code is still starting. Without a terminal such a `sudo` normally fails. It still runs if the command is `NOPASSWD`, or if you have set `SUDO_ASKPASS` yourself.
 - **The password can be stolen.** Anything that runs as you can capture it, a command you approve included. For example, a command that changes `PATH` can make doorman's own helper load other code, and a program can draw a fake prompt or open the pane to receive what you type. No tool that runs as your user can prevent this. doorman catches the simple case, another program reading its password channel. So approve only commands you understand, not only their `sudo` part.
 - **Other plugins can see it.** A Claude Code plugin you have installed can read what you type in the pane and what doorman passes to other programs. A plugin that answers questions by itself would answer doorman's too.
 - **The keyring setting gives it up.** While the keyring is unlocked, any command, Claude's included, can read the saved password with `secret-tool`.

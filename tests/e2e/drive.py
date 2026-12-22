@@ -19,6 +19,7 @@ PASSWORD = os.environ.pop("DOORMAN_TEST_PASSWORD")
 WRONG = os.environ.pop("DOORMAN_TEST_WRONG")
 HOME = Path("/home/tester")
 server = 0
+LISTENER = "doorman-*/doorman/*/listener.pid"
 RUNTIME = "/run/user/tester"
 FAILLOCK_PAM = """\
 auth required pam_faillock.so preauth
@@ -78,6 +79,8 @@ def start(shell="bash", columns=200, runtime=RUNTIME, plugin=HOME / "doorman", a
     stop()
     # A new server each time: one still shutting down would refuse the session.
     server += 1
+    for old in [*Path("/tmp").glob("doorman-*"), Path(RUNTIME) / "doorman"]:
+        shutil.rmtree(old, ignore_errors=True)
     last_question = 0
     api.results.clear()
     api.reminders.clear()
@@ -101,6 +104,8 @@ def start(shell="bash", columns=200, runtime=RUNTIME, plugin=HOME / "doorman", a
     command += [str(HOME / ".local/bin/claude"), "--plugin-dir", str(plugin), "--debug-file", str(HOME / "debug.log")]
     tmux("new-session", "-d", "-s", "t", "-x", str(columns), "-y", "50", *command)
     see("for shortcuts")
+    # A `!` sudo typed in the moment before doorman is up goes to the real one (spec § Security model).
+    wait(lambda: [*Path("/tmp").glob(LISTENER), *Path(RUNTIME).glob("doorman/*/listener.pid")], "doorman's listener")
 
 
 def stop():
