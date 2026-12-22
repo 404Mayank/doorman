@@ -33,7 +33,7 @@ Option `rememberAcrossSessions` (boolean, default false). Its description carrie
 Option `allowSubagents` (boolean, default false).
 
 - **Off:** as today, denied with `SUBAGENT_DENY`.
-- **On:** a subagent's or teammate's sudo, background ones included, is asked in the main session's approval dialog, in any session with a person at the prompt (`session.start`'s `isInteractive`). `approver` is absent for a background subagent, so the gate can't use it there. Without a person: denied.
+- **On:** a subagent's or teammate's sudo, background ones included, is asked in the main session's approval dialog, in any session with a person at the prompt (`session.start`'s `isInteractive`). The types say `approver` is absent for a background subagent, so the gate doesn't use it there (2.1.355 gave `person`). Without a person: denied.
 - **The question adds** one line naming the agent (its type and task description, from `$.agent.list()`), and one with the Bash call's own `description`, labelled as the agent's words, not checked by doorman. Both are model-written: one line each, bounded in length, no newline, so they can't pass for doorman's lines.
 - No doorman tool for the reason: the Bash tool's `description` already carries one.
 - D21, one approval per run, deny covers the run, timeouts: unchanged.

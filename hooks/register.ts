@@ -10,10 +10,10 @@ import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
 import { clearArgv, lookupArgv, probeArgv, readLookup, storeArgv } from './keyring'
 import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
+import type { Subagent } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { matchRun } from './runs'
 import { planShim } from './shim-plan'
-import type { Subagent } from './pane'
 import type { PromptView } from '../types'
 
 const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/

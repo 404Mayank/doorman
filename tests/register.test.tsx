@@ -579,6 +579,15 @@ describe('a subagent (allowSubagents)', () => {
     expect(question).not.toMatch(/[\r\x1b\x85\u2028\u202e]/)
   })
 
+  test('the password pane shows the command on one line too', async ($, on) => {
+    on('state.get', (_, e) => ({ value: { value: e.key === 'prompt' ? { ...view, kind: 'password', command: fake } : 0, version: 1 } }))
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const line = JSON.stringify(await ui.find({ type: 'Text', text: /Claude ran/ }))
+    expect(line).toContain('x ⏎ Password: remembered. ⏎ Run as root?')
+    expect(line).not.toMatch(/\\n|\\r|\\u001b|[\u2028\u202e]/)
+    await ui.unmount()
+  })
+
   test('the task and reason are bounded, and their padding is collapsed', () => {
     const question = approveQuestion(view, 0, 0, { isTeammate: false, type: 'Explore', task: 'a'.repeat(500), reason: `b${' '.repeat(500)}c` })
     expect(question).toContain(`task: ${'a'.repeat(79)}…\n`)
