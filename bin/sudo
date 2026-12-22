@@ -16,7 +16,7 @@ for dir in $PATH; do
 done
 IFS=$saved_ifs
 if [ -z "$real" ]; then
-  echo 'doorman: no real sudo found on PATH' >&2
+  echo 'doorman: no real sudo found on PATH, so nothing was run. Tell the user.' >&2
   exit 1
 fi
 

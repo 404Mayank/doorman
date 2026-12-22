@@ -10,6 +10,7 @@ const situation = (command: string, extra: Partial<Situation> = {}): Situation =
   allowsSubagents: false,
   isInteractive: true,
   isArmed: true,
+  isShownWhole: true,
   ...extra,
 })
 
@@ -35,6 +36,10 @@ describe('decideBefore', () => {
     expect(decideBefore(situation('sudo true', { approver: undefined }))?.reason).toBe(NO_PERSON_DENY)
     expect(decideBefore(situation('sudo true', { approver: 'host' }))?.reason).toBe(NO_PERSON_DENY)
   })
+  test('where sudo itself is refused, su is not redirected to it', () => {
+    expect(decideBefore(situation('su -', { agentId: 'a1' }))?.reason).toBe(SUBAGENT_DENY)
+    expect(decideBefore(situation('su -', { approver: undefined }))?.reason).toBe(NO_PERSON_DENY)
+  })
   test('sudo in the main loop with a person passes to the engine', () => {
     expect(decideBefore(situation('make && sudo make install'))).toBeUndefined()
   })
@@ -58,6 +63,9 @@ describe('decideAfter', () => {
   })
   test('nothing changes while doorman is not armed', () => {
     expect(decideAfter(situation('sudo pacman -S foo', { isArmed: false }), ask)).toEqual(ask)
+  })
+  test("nothing changes for a command doorman's question can't show whole", () => {
+    expect(decideAfter(situation('sudo pacman -S foo', { isShownWhole: false }), ask)).toEqual(ask)
   })
   test('nothing changes under an organization ceiling of ask', () => {
     expect(decideAfter(situation('sudo pacman -S foo', { ceiling: 'ask' }), ask)).toEqual(ask)
@@ -84,13 +92,13 @@ describe('decideAfter', () => {
 })
 
 describe('the tool.check hook', () => {
-  test('denies the su family and lets other commands reach the engine', async ($, on) => {
+  test('denies su and lets other commands reach the engine', async ($, on) => {
     // This hook stands for the engine beneath the plugin.
     on('tool.check', () => ({ decision: 'ask' }))
 
     expect(await $.tool.check({ tool: 'Bash', input: { command: 'su -' } })).toMatchObject({
       decision: 'deny',
-      reason: SU_FAMILY_DENY,
+      reason: NO_PERSON_DENY,
     })
     expect(await $.tool.check({ tool: 'Bash', input: { command: 'echo sudo' } })).toMatchObject({ decision: 'ask' })
   })

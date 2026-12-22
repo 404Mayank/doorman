@@ -22,6 +22,8 @@ Run from the repo root.
 | `npx -y -p typescript tsc -p .` | Types | `.claude-plugin/types/`, written once Claude Code has loaded the mod |
 | `sh tests/e2e/run.sh` | Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch | Docker, and the network the first time |
 
+GitHub Actions runs these on each push and pull request: `ci.yml` all but the containers, `e2e.yml` the containers when the code changes. A push to `main` with a new `version` in `.claude-plugin/plugin.json` is tagged and released.
+
 ## Docs
 
 Start at [DOCS.md](DOCS.md): it indexes the spec, the decisions and the verified platform behaviour, and says what is still open. [AGENTS.md](../AGENTS.md) has the project's rules.

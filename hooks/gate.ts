@@ -20,24 +20,25 @@ export type Situation = {
   ceiling?: Verdict['decision']
   /** The listener and the shim are live, so a sudo reaches the doorman prompt. */
   isArmed: boolean
+  /** doorman's question would show the whole command. */
+  isShownWhole: boolean
 }
 
-export const SU_FAMILY_DENY =
-  'doorman: su, pkexec, run0 and doas cannot take a password here; use sudo, which asks for approval and the password in a doorman prompt.'
-export const SUBAGENT_DENY = 'doorman: only the main session can use sudo; ask the user to run this from the main conversation.'
-export const NO_PERSON_DENY = 'doorman: sudo needs a person at the doorman prompt, and nobody can be asked here.'
+export const SU_FAMILY_DENY = "doorman: su, pkexec, run0 and doas can't be used here, so nothing was run. Use sudo instead (sudo -u <user> … for another user): the user is asked to approve it."
+export const SUBAGENT_DENY =
+  "doorman: subagents can't use sudo here, so this was not run. Don't look for another way to get root. Finish what you can, then put the exact sudo command and why it's needed in your final report, for the main session to run."
+export const NO_PERSON_DENY = "doorman: sudo needs a person to approve it, and doorman can't ask one in this session, so it was not run. Don't retry: give the user the exact command to run in their own terminal."
 
 /** Before the engine decides: a deny doorman makes whatever the engine would say. */
 export const decideBefore = (situation: Situation): Verdict | undefined => {
-  const kinds = new Set(situation.classification.found.map(one => one.kind))
-  if (kinds.has('su') || kinds.has('pkexec') || kinds.has('run0') || kinds.has('doas')) {
-    return { decision: 'deny', reason: SU_FAMILY_DENY }
-  }
-  if (!kinds.has('sudo') && !kinds.has('sudoedit')) return undefined
+  const kinds = situation.classification.found.map(one => one.kind)
+  if (kinds.length === 0) return undefined
   if (situation.agentId !== undefined && !situation.allowsSubagents) return { decision: 'deny', reason: SUBAGENT_DENY }
   // A background subagent may have no approver, yet the main session's dialog can still be answered.
   const hasPerson = situation.agentId === undefined ? situation.approver === 'person' : situation.isInteractive
-  return hasPerson ? undefined : { decision: 'deny', reason: NO_PERSON_DENY }
+  if (!hasPerson) return { decision: 'deny', reason: NO_PERSON_DENY }
+  // Last: it offers sudo, which only works where the two above don't apply.
+  return kinds.every(kind => kind === 'sudo' || kind === 'sudoedit') ? undefined : { decision: 'deny', reason: SU_FAMILY_DENY }
 }
 
 /** After the engine decided: D21 lets a sudo-only command skip the mode's decider. */
@@ -49,6 +50,6 @@ export const decideAfter = (situation: Situation, verdict: Verdict): Verdict => 
     verdict.setting === undefined &&
     verdict.plugin === undefined
   if (!isPlainModeAsk || !situation.isArmed || situation.ceiling === 'ask') return verdict
-  if (!situation.classification.isSudoOnly) return verdict
+  if (!situation.classification.isSudoOnly || !situation.isShownWhole) return verdict
   return { decision: 'allow', reason: 'doorman: every command here is a sudo the doorman prompt will show before it runs.' }
 }

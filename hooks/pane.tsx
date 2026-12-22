@@ -1,7 +1,7 @@
 // The doorman prompts. Approval is a question in Claude Code's own dialog (`approveQuestion`,
-// asked by hooks/register.ts). A password sudo asks for is typed in a pane, with a band above
-// the prompt while the pane can't be seated. See docs/spec.md § Prompts. Draws from
-// $.state, never the password.
+// asked by hooks/register.ts), or in the pane for a sudo that no command of Claude's ran. A
+// password sudo asks for is typed in the pane. A band above the prompt opens the pane where
+// it can't be seated by itself. See docs/spec.md § Prompts. Draws from $.state, never the password.
 
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
@@ -20,9 +20,15 @@ export type Actions = {
   forget: () => Promise<void>
 }
 
+/** Asked in the pane, not the dialog: a password, or a sudo that no command Claude ran through its tools accounts for. Claude Code draws no dialog while a `!` command runs. */
+export const isInPane = (prompt: PromptView) => prompt.kind === 'password' || prompt.command === undefined
+
 // Opened as a dialog: toasts wait while it shows, and seated inline above the prompt it
-// takes about its content's height. Docked (fullscreen from 110 columns) the surface ignores rows.
-export const PANE_OPTIONS = { id: PANE, title: 'doorman: sudo', focus: true, holdToasts: true, rows: 10 } as const
+// takes about its content's height, up to `rows`. An approval shows its command whole, so it
+// takes what it can get. Docked (fullscreen from 110 columns) the surface ignores rows.
+export const paneOptions = (prompt: PromptView) => ({ id: PANE, title: 'doorman: sudo', focus: true, holdToasts: true, rows: prompt.kind === 'approve' ? 40 : 10 }) as const
+/** The element the pane's focus starts on. An approval's keys carry its number: an Enter meant for one can't answer the next. */
+export const focusKey = (prompt: PromptView) => (prompt.kind === 'approve' ? `deny-${prompt.id}` : 'password')
 
 const quote = (word: string) => (/^[A-Za-z0-9_.\/:=@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`)
 // Model-written text on one line, so it can't pass for doorman's own lines: line breaks
@@ -72,32 +78,25 @@ export const MAX_QUESTION = 1900
 const CLIP_NOTE = 40
 const MAX_CALLERS = 3
 
-/**
- * The approval question for Claude Code's dialog: short lines, since it's read on a phone too.
- * `callers`: who ran each Bash call it may come from, undefined for the main loop.
- * Only the Bash command is ever cut to fit MAX_QUESTION. Longer still, it can't be asked: what
- * the user approves (the `$` and Covers lines) is never shown in part.
- */
-export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, callers: readonly (Subagent | undefined)[] = [], allowsSubagents = false) => {
+const lockLine = (prompt: PromptView, now: number) =>
+  prompt.lockedUntil === undefined
+    ? undefined
+    : `Locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset`' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command with no password runs.`
+
+// Every line of the approval question, the Bash command (on one line) shown as `ran`.
+const questionText = (prompt: PromptView, ran: string, now: number, offsetMs: number, callers: readonly (Subagent | undefined)[]) => {
   const agent = callers.length === 1 ? callers[0] : undefined
-  const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
-  const command = prompt.command === undefined ? undefined : oneLine(prompt.command)
-  const text = (ran: string | undefined) => [
-    sudo,
+  const sudo = shellText(['sudo', ...prompt.argv])
+  return [
+    `$ ${sudo}`,
     callers.length > 1 ? `${callers.length} identical commands are running, and this is from one of them. Approving covers only this one.` : undefined,
     ...(callers.length > 1 ? callers.slice(0, MAX_CALLERS).map(one => `Maybe from ${one === undefined ? 'the main session' : nameOf(one)}`) : []),
     callers.length > MAX_CALLERS ? `… or from ${callers.length - MAX_CALLERS} more` : undefined,
     agent === undefined ? undefined : `From ${nameOf(agent)}`,
     agent === undefined ? undefined : agent.reason ? `Its reason, in its own words, not checked by doorman: ${snippet(agent.reason, 160)}` : 'It gave no reason.',
-    ran === undefined
-      ? `Not matched to a Bash command Claude ran${allowsSubagents ? '' : ', so it may come from a subagent'}: approve only if you expected it.`
-      : ran === sudo.slice(2)
-        ? undefined
-        : `${agent === undefined ? 'Claude' : `The ${nounOf(agent)}`} ran: ${ran}`,
+    ran === sudo ? undefined : `${agent === undefined ? 'Claude' : `The ${nounOf(agent)}`} ran: ${ran}`,
     prompt.sudos.length > 1 ? `Covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
-    prompt.lockedUntil === undefined
-      ? undefined
-      : `Locked by pam_faillock ${prompt.lockedUntil === 'reset' ? 'until `faillock --reset`' : `for ${minutesLeft(prompt.lockedUntil, now)} more min`}: only a command with no password runs.`,
+    lockLine(prompt, now),
     prompt.isPasswordHeld ? 'Password: remembered.' : 'Password, if sudo asks: type it at the computer.',
     'Other: a deny reason for Claude, never your password.',
     prompt.waiting > 0 ? `${prompt.waiting} more sudo request(s) wait after this one.` : undefined,
@@ -106,13 +105,45 @@ export const approveQuestion = (prompt: PromptView, now: number, offsetMs: numbe
   ]
     .filter(line => line !== undefined)
     .join('\n')
+}
 
-  const question = text(command)
-  if (command === undefined || command === sudo.slice(2) || question.length <= MAX_QUESTION) return question
+/**
+ * The approval question for Claude Code's dialog: short lines, since it's read on a phone too.
+ * `callers`: who ran each Bash call it may come from, undefined for the main loop.
+ * Only the Bash command is ever cut to fit MAX_QUESTION. Longer still, it can't be asked: what
+ * the user approves (the `$` and Covers lines) is never shown in part.
+ */
+export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, callers: readonly (Subagent | undefined)[] = []) => {
+  const command = oneLine(prompt.command ?? '')
+  const question = questionText(prompt, command, now, offsetMs, callers)
+  if (question.length <= MAX_QUESTION || command === shellText(['sudo', ...prompt.argv])) return question
   // Never half of a surrogate pair.
   const shown = command.slice(0, Math.max(0, command.length - (question.length - MAX_QUESTION) - CLIP_NOTE)).replace(/[\ud800-\udbff]$/, '')
-  return text(`${shown}… ${command.length - shown.length} more characters`)
+  return questionText(prompt, `${shown}… ${command.length - shown.length} more characters`, now, offsetMs, callers)
 }
+
+// The most the other lines can take: who else will be running the command, or waiting, isn't known before it runs.
+const LONGEST = { id: 1e6, kind: 'approve', expiresAt: 0, isRetry: false, waiting: 1e3, isPasswordHeld: false, allowsSubagents: false, lockedUntil: 'reset' } as const
+const wide = (length: number) => '😀'.repeat(length)
+const LONGEST_CALLERS: Subagent[] = Array(1000).fill({ isTeammate: true, type: wide(40), task: wide(80) })
+
+/** Before the command runs: whether the question about each of its sudos is sure to show it whole. */
+export const isShownWhole = (command: string, sudos: string[][]) =>
+  sudos.every(argv => questionText({ ...LONGEST, argv, command, sudos }, oneLine(command), 0, 0, LONGEST_CALLERS).length <= MAX_QUESTION)
+
+/** What the pane asks about a sudo that no command of Claude's accounts for, whole; the `$` line first. */
+export const unmatchedLines = (prompt: PromptView, now: number) =>
+  [
+    `$ ${shellText(['sudo', ...prompt.argv])}`,
+    `Not from a command Claude ran through its tools: expected if you just ran it with !, by itself or in a script. Otherwise deny it${prompt.allowsSubagents ? '' : ', since it may come from a subagent'}.`,
+    lockLine(prompt, now),
+    prompt.isPasswordHeld ? 'Password: remembered.' : 'Password, if sudo asks: this pane asks for it next.',
+  ].filter(line => line !== undefined)
+
+// Whether these lines, wrapped, may take more rows than there are. Any two rows of wrapped text
+// hold over a row's width, and a character beyond Latin may take two cells.
+const mayOverflow = (lines: readonly string[], columns: number, rows: number) =>
+  lines.reduce((sum, line) => sum + Math.ceil((2 * line.replace(/[^\0-\xff]/g, 'xx').length) / columns), 0) > rows
 
 // InputProps has no mask, so the field is drawn masked and the real text rebuilt from
 // each change. Each position gets its own braille cell (U+2801 onward), so the cells an
@@ -146,6 +177,9 @@ export const forgetTyped = (keepId?: number) => {
   for (const id of cleared) if (id !== keepId) cleared.delete(id)
 }
 
+// The prompt the band is up for. Enter reads it before anything else, since every Enter comes past.
+let banded: PromptView | undefined
+
 export const registerUi = (on: On, actions: Actions) => {
   const approve = (prompt: PromptView) => {
     const password = typed.get(prompt.id) || undefined
@@ -165,8 +199,32 @@ export const registerUi = (on: On, actions: Actions) => {
     // The mobile app draws no field, though resolve may still hand out Input there (gotchas § Mod API).
     const Input = e.surface !== 'mobile' && 'Input' in elements ? elements.Input : undefined
     const prompt = await read($, promptState)
-    if (prompt === null || prompt.kind !== 'password') return <Text dimColor>sudo isn't asking for a password.</Text>
+    if (prompt === null || !isInPane(prompt)) return <Text dimColor>doorman isn't asking anything.</Text>
     const now = await read($, nowState)
+    const queued = prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''
+    if (prompt.kind === 'approve') {
+      const lines = unmatchedLines(prompt, now)
+      return (
+        <Box flexDirection="column">
+          <Text bold>
+            Run as root? · {secondsLeft(prompt, now)}s{queued}
+          </Text>
+          {lines.map(line => (
+            <Text>{line}</Text>
+          ))}
+          {/* The pane scrolls to its buttons, so a command it can't fit starts out of view. Three rows: the title, this and the buttons. */}
+          {mayOverflow(lines, e.props.bodyColumns, e.props.scroll.bodyRows - 3) && <Text bold>Long command: press ↑ to read it from the start before you approve.</Text>}
+          <Box>
+            <Button key={focusKey(prompt)} autoFocus label="Deny" onPress={() => void actions.deny(prompt.id)} />
+            <Text> </Text>
+            <Button key={`approve-${prompt.id}`} variant="primary" label="Approve" onPress={() => void actions.approve(prompt.id)} />
+            {prompt.isPasswordHeld && <Text> </Text>}
+            {prompt.isPasswordHeld && <Button key="forget" label="Forget password" onPress={() => void actions.forget()} />}
+          </Box>
+          {!e.props.isFocused && <Text bold>Press ctrl+x then Tab (or click here) to answer; until then your keys go to Claude.</Text>}
+        </Box>
+      )
+    }
     // Read so a keystroke redraws the bullets.
     await read($, typedState)
 
@@ -184,12 +242,11 @@ export const registerUi = (on: On, actions: Actions) => {
     return (
       <Box flexDirection="column">
         <Text bold>
-          {prompt.isRetry ? 'Wrong password: one more try' : 'sudo needs your password'} · {secondsLeft(prompt, now)}s
-          {prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''}
+          {prompt.isRetry ? 'Wrong password: one more try' : 'sudo needs your password'} · {secondsLeft(prompt, now)}s{queued}
         </Text>
         {/* Cut short: the dialog showed the sudo whole, and inline a long line wraps and pushes the title off the top. */}
         <Text>$ {snippet(shellText(['sudo', ...prompt.argv]), 300)}</Text>
-        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>{prompt.isTyped ? 'You' : 'Claude'} ran: {snippet(prompt.command, 160)}</Text>}
+        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>Claude ran: {snippet(prompt.command, 160)}</Text>}
         {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, pid {prompt.sudoPid}</Text>}
         {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft === 1 ? 'Last try: a wrong password locks sudo.' : `${prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.`}</Text>}
         {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}
@@ -241,27 +298,43 @@ export const registerUi = (on: On, actions: Actions) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const prompt = await read($, promptState)
-    if (prompt === null || prompt.kind !== 'password' || (await read($, placedState))) return next(e)
+    banded = prompt === null || !isInPane(prompt) || (await read($, placedState)) ? undefined : prompt
+    if (prompt === null || banded === undefined) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     const now = await read($, nowState)
+    // Enter would send it. The countdown redraws this each second.
+    const hasDraft = (await $.prompt.read()).text !== ''
 
     return (
       <Box>
-        <Text>doorman: sudo needs your password ({secondsLeft(prompt, now)}s) · press 1 </Text>
+        <Text>
+          doorman: sudo needs your {prompt.kind === 'approve' ? 'approval' : 'password'} ({secondsLeft(prompt, now)}s) · {hasDraft ? 'Ctrl+S to stash text, then Enter' : 'press Enter'}{' '}
+        </Text>
         <Button
           key="open-doorman"
           variant="primary"
-          label="Type password"
+          label={prompt.kind === 'approve' ? 'Answer' : 'Type password'}
           // A bare 1 in an empty prompt presses a band Button: no click or ctrl+x Tab needed.
           hotkey="1"
           onPress={async () => {
-            // The person's own press: the pane is seated at any width, and with the prompt
-            // holding the keys over an empty composer it should get them (unverified).
-            const opened = await $.ui.open(PANE_OPTIONS)
+            // The person's own press, so the pane is seated at any width.
+            const opened = await $.ui.open(paneOptions(prompt))
             await update($, placedState, () => opened.isPlaced)
           }}
         />
       </Box>
     )
+  })
+
+  // While the band is up, Enter on an empty prompt opens the pane, and does no more than that: the
+  // answer is given in the pane. Opened before `next`, it counts as the person's own act, so the
+  // pane is seated at any width, with the keyboard (docs/gotchas.md § Mod API).
+  on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
+    if (banded === undefined) return next(e)
+    const options = paneOptions(banded)
+    if ((await $.prompt.read()).text !== '') return next(e)
+    const opened = await $.ui.open(options)
+    await update($, placedState, () => opened.isPlaced)
+    return {}
   })
 }

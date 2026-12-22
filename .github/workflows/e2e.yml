@@ -1,0 +1,29 @@
+name: End to end
+
+# Real Claude Code, sudo and PAM in a container per distro, with a stand-in for the model
+# (tests/e2e/run.sh). No account or key is involved.
+on:
+  push:
+    branches: [main]
+    paths: &code ['bin/**', 'hooks/**', 'types/**', 'tests/**', '.claude-plugin/**', '.github/workflows/e2e.yml']
+  pull_request:
+    paths: *code
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [ubuntu, fedora, arch]
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh tests/e2e/run.sh ${{ matrix.distro }}

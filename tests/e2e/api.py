@@ -1,7 +1,8 @@
 """A stand-in for the Messages API. A prompt `RUN: <command>` is answered with a Bash
 call for each ` ;; `-separated command, and the results with `DONE`. `BG ` before a command
-runs it in the background, and `AGENT ` before the whole prompt's commands has a subagent
-run them. `LONG` stands for 2500 characters. `results` collects what Claude and its subagents got back, one entry per turn."""
+runs it in the background, `MONITOR ` in the Monitor tool, and `AGENT ` before the whole prompt's
+commands has a subagent run them. `LONG` stands for 2500 characters. `results` collects what Claude
+and its subagents got back, one entry per turn, and `reminders` what came beside each result."""
 
 import json
 from http.server import BaseHTTPRequestHandler
@@ -9,6 +10,7 @@ from itertools import count
 
 PORT = 8787
 results = []
+reminders = []
 ids = count(1)
 
 
@@ -20,9 +22,12 @@ def text_of(content):
 
 def answer(messages):
     """The content blocks for the conversation so far."""
+    turn = max((i for i, m in enumerate(messages) if m["role"] == "assistant"), default=-1) + 1
+    parts = [part for m in messages[turn:] if isinstance(m["content"], list) for part in m["content"]]
+    returned = [text_of(part["content"]) for part in parts if part["type"] == "tool_result"]
     last = [m for m in messages if m["role"] == "user"][-1]["content"]
-    returned = [text_of(part["content"]) for part in last if part["type"] == "tool_result"] if isinstance(last, list) else []
     if returned:
+        reminders.append(text_of([part for part in parts if part["type"] == "text"]))
         results.append("\n".join(returned))
         return [{"type": "text", "text": "DONE"}]
     line = next((line for line in text_of(last).splitlines() if line.startswith("RUN: ")), None)
@@ -40,6 +45,8 @@ def tool_use(name, given):
 
 
 def bash(command):
+    if command.startswith("MONITOR "):
+        return tool_use("Monitor", {"command": command.removeprefix("MONITOR "), "description": "Test watch", "timeout_ms": 60000})
     background = {"run_in_background": True} if command.startswith("BG ") else {}
     return tool_use("Bash", {"command": command.removeprefix("BG ").replace("LONG", "x" * 2500), "description": "Test command", **background})
 

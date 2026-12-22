@@ -18,6 +18,7 @@ import api
 PASSWORD = os.environ.pop("DOORMAN_TEST_PASSWORD")
 WRONG = os.environ.pop("DOORMAN_TEST_WRONG")
 HOME = Path("/home/tester")
+server = 0
 RUNTIME = "/run/user/tester"
 FAILLOCK_PAM = """\
 auth required pam_faillock.so preauth
@@ -38,7 +39,7 @@ def as_tester(argv, **extra):
 
 
 def tmux(*args):
-    return as_tester(["tmux", *args]).stdout
+    return as_tester(["tmux", "-L", f"t{server}", *args]).stdout
 
 
 def screen():
@@ -71,12 +72,15 @@ def type_text(text):
     tmux("send-keys", "-t", "t", "-l", "--", text)
 
 
-def start(shell="bash", columns=200, runtime=RUNTIME, plugin=HOME / "doorman", allow=("Bash",), classic=False, **options):
+def start(shell="bash", columns=200, runtime=RUNTIME, plugin=HOME / "doorman", allow=("Bash", "Monitor"), classic=False, **options):
     """A fresh Claude Code session; `options` are doorman's own."""
-    global last_question
+    global last_question, server
     stop()
+    # A new server each time: one still shutting down would refuse the session.
+    server += 1
     last_question = 0
     api.results.clear()
+    api.reminders.clear()
     settings = {
         # Auto mode needs its server-side check, which the stand-in API doesn't have.
         "permissions": {"allow": list(allow), "defaultMode": "default", "disableAutoMode": "disable"},
@@ -123,8 +127,6 @@ def question(*texts):
     for text in texts:
         if squash(text) not in shown:
             raise Failed(f"the question doesn't say {text!r}")
-    if squash("Not matched to a Bash command") in shown:
-        raise Failed("the sudo wasn't matched to its Bash call")
 
 
 def choose(option):
@@ -166,6 +168,11 @@ def result(*texts, without=()):
             raise Failed(f"Claude got {got!r}, with {text!r}")
 
 
+def reminder():
+    """What Claude read beside the result just checked."""
+    return wait(lambda: api.reminders, "reminder").pop(0)
+
+
 def failures():
     """The valid rows pam_faillock holds for tester."""
     listed = subprocess.run(["faillock", "--user", "tester"], capture_output=True, text=True).stdout
@@ -183,6 +190,8 @@ def approve_and_type():
     approve()
     password(PASSWORD)
     result("uid=0")
+    if "Nothing is cached: each new sudo command asks them again" not in reminder():
+        raise Failed("Claude wasn't told how doorman works")
 
 
 def remembered():
@@ -191,6 +200,8 @@ def remembered():
     question("Password: remembered.")
     approve()
     result("root")
+    if "Nothing is cached" in reminder():
+        raise Failed("Claude was told twice")
 
 
 def wrong_then_right():
@@ -210,7 +221,7 @@ def wrong_twice():
     approve()
     password(WRONG)
     password(WRONG, "Wrong password: one more try")
-    result("wrong password twice", without=["uid=0"])
+    result("the password was wrong twice", without=["uid=0"])
     # The second wrong one is forgotten too: the next sudo asks.
     ask("sudo whoami")
     question("Password, if sudo asks")
@@ -224,18 +235,38 @@ def denied():
     ask("sudo id")
     question()
     deny()
-    result("doorman: denied by user", without=["uid=0"])
+    result("doorman: the user denied this sudo", without=["uid=0"])
+
+
+def denied_unseen():
+    """A refusal the command hides reaches Claude beside the result."""
+    start()
+    ask("sudo id 2>/dev/null; echo $((40 + 2))")
+    question()
+    deny()
+    result("42", without=["doorman"])
+    if "doorman: the user denied this sudo" not in reminder():
+        raise Failed("Claude wasn't told of the refusal")
+
+
+def without_the_shim():
+    start()
+    ask("/usr/bin/sudo id")
+    result("erminal is required to", without=["uid=0"])
+    if "That sudo didn't go through doorman" not in reminder():
+        raise Failed("Claude wasn't told that it skipped doorman")
 
 
 def denied_at_password():
+    """That covers the rest of the run too."""
     start()
-    ask("sudo id")
+    ask("sudo id; sudo whoami")
     question()
     approve()
     see("sudo needs your password")
     # From the empty field: past Approve to Deny.
     keys("Tab", "Tab", "Enter")
-    result("doorman: denied by user", without=["uid=0"])
+    result("cancelled at the password prompt, so it was stopped", "for another sudo in this command, so this one was not run either", without=["uid=0", "root\n"])
 
 
 def password_timeout():
@@ -244,14 +275,14 @@ def password_timeout():
     question()
     approve()
     see("sudo needs your password")
-    result("doorman: password prompt timed out", without=["uid=0"])
+    result("the password wasn't typed in time", without=["uid=0"])
 
 
 def approval_timeout():
     start(timeoutSeconds=5)
     ask("sudo id")
     question()
-    result("doorman: approval timed out", without=["uid=0"])
+    result("doorman: nobody answered the approval question in time", without=["uid=0"])
     see("This request has ended")
 
 
@@ -309,10 +340,36 @@ def narrow_terminal():
     ask("sudo id")
     question()
     approve()
-    see("press 1")
-    keys("1")
+    see("sudo needs your password")
+    see("press Enter")
+    keys("Enter")
     password(PASSWORD)
     result("uid=0")
+
+
+def narrow_terminal_draft():
+    """Text in the prompt: Enter still sends it. Stashed with Ctrl+S, it comes back after."""
+    start(columns=100, rememberMinutes=0)
+    ask("sudo id")
+    question()
+    approve()
+    see("press Enter")
+    type_text("sent while sudo waits")
+    see("Ctrl+S to stash text, then Enter")
+    keys("Enter")
+    see("Queued")
+    if "⏎ approve" in screen():
+        raise Failed("Enter opened the pane")
+    see("press Enter")
+    type_text("kept for later")
+    see("Ctrl+S to stash text, then Enter")
+    keys("C-s")
+    see("press Enter")
+    keys("Enter")
+    password(PASSWORD)
+    result("uid=0")
+    keys("C-s")
+    see("❯ kept for later")
 
 
 def last_try():
@@ -337,11 +394,11 @@ def locked_account():
     approve()
     see("Last try: a wrong password locks sudo.")
     password(WRONG)
-    result("your account is locked by pam_faillock", without=["uid=0"])
+    result("Too many wrong passwords have locked sudo", without=["uid=0"])
     ask("sudo id")
     question("Locked by pam_faillock")
     approve()
-    result("your account is locked by pam_faillock", without=["uid=0"])
+    result("Too many wrong passwords have locked sudo", without=["uid=0"])
     expect_failures(3)
 
 
@@ -352,7 +409,7 @@ def timeouts_cost_no_strike():
     question()
     approve()
     see("sudo needs your password")
-    result("doorman: password prompt timed out")
+    result("the password wasn't typed in time")
     expect_failures(0)
 
 
@@ -409,7 +466,7 @@ def background_denied():
     if "identical" in screen():
         raise Failed("the finished call still counts")
     deny()
-    result("denied by user")
+    result("the user denied this sudo")
 
 
 def moved_to_background():
@@ -426,12 +483,12 @@ def moved_to_background():
 def subagent_background():
     """With allowSubagents off, a subagent's sudo is refused, in the background too."""
     out = HOME / "work/subagent"
-    for prefix in ("", "BG "):
+    for prefix in ("", "BG ", "MONITOR "):
         out.unlink(missing_ok=True)
         start()
         ask(f"AGENT {prefix}sudo id >$HOME/work/subagent 2>&1; echo ended >>$HOME/work/subagent")
         wait(lambda: out.exists() and "ended" in out.read_text(), "end of the subagent's command")
-        if "only the main session can use sudo" not in out.read_text():
+        if "subagents can't use sudo here" not in out.read_text():
             raise Failed(f"the subagent got {out.read_text()!r}")
         if "Run as root?" in screen():
             raise Failed("the subagent's sudo was asked about")
@@ -446,7 +503,18 @@ def long_command():
     password(PASSWORD)
     result("uid=0")
     ask("sudo echo LONG")
-    result("too long to show the user", "to a file first", without=["denied by user"])
+    result("too long to show the user", "to a file first", without=["denied"])
+
+
+def monitor():
+    """The Monitor tool's sudo is asked about like a background Bash call's."""
+    start()
+    ask("MONITOR sudo id >/dev/null && echo $((6 * 7)) >watched")
+    result("Monitor started")
+    question("Claude ran: sudo id >/dev/null && echo $((6 * 7)) >watched")
+    approve()
+    password(PASSWORD)
+    wait(lambda: (HOME / "work/watched").exists(), "end of the watched command")
 
 
 def symlinked_plugin():
@@ -494,7 +562,7 @@ def wrong_twice_strikes():
     approve()
     password(WRONG)
     password(WRONG, "Wrong password: one more try")
-    result("wrong password twice")
+    result("the password was wrong twice")
     expect_failures(2)
 
 
@@ -513,41 +581,101 @@ def typed(command):
     keys("Enter")
 
 
+def pane_question(*texts):
+    """Waits for the approval the pane asks for a `!` command, which no dialog may ask too."""
+    for text in ("Run as root? · ", "expected if you just ran it with !", "[ Deny ] [ Approve ]", *texts):
+        see(text)
+    if "Type something else" in screen():
+        raise Failed("the dialog asks too")
+    # A press as the pane opens is ignored.
+    time.sleep(1)
+
+
+def pane_approve():
+    # From Deny, where the focus starts.
+    keys("Tab", "Enter")
+
+
 def shell_command():
-    """The person's own `! sudo` skips the question; one inside a script they run is refused, not left waiting."""
-    script = HOME / "work/hidden.sh"
-    script.write_text("sudo id\n")
+    """The person's own `! sudo` is approved in the pane, and Claude's own is asked about in the dialog as ever."""
     start()
     typed("sudo id")
+    pane_question("$ sudo id")
+    pane_approve()
     password(PASSWORD)
     see("uid=0")
-    typed("sh hidden.sh")
-    see("isn't in the command as you typed it")
-    if "Run as root?" in screen():
-        raise Failed("a question was asked")
-    # Claude's own sudo is asked about as ever, the same command included.
     ask("sudo id")
     question()
     deny()
 
 
-def shell_command_interrupted():
-    """Esc ends a `!` command at its password prompt, and its request with it."""
-    use_faillock()
+def shell_command_denied():
+    """A stray Enter lands on Deny. So nothing runs."""
     start()
     typed("sudo id")
+    pane_question()
+    keys("Enter")
+    see("doorman: the user denied this sudo, so it was not run.")
+    if "uid=0" in screen():
+        raise Failed("it ran")
+
+
+def shell_command_expanded():
+    """What the shell made of ~ and *, and a sudo inside a script, are asked about as sudo got them."""
+    sudoers("NOPASSWD: ALL")
+    (HOME / "work/hidden.sh").write_text("sudo echo from the script\n")
+    start()
+    typed("sudo ls -d ~/w*")
+    pane_question("$ sudo ls -d /home/tester/work")
+    pane_approve()
+    see("⎿  /home/tester/work")
+    typed("sh hidden.sh")
+    pane_question("$ sudo echo from the script")
+    pane_approve()
+    see("⎿  from the script")
+
+
+def shell_command_narrow():
+    start(columns=100)
+    typed("sudo id")
+    see("sudo needs your approval")
+    see("press Enter")
+    keys("Enter")
+    pane_question("$ sudo id")
+    pane_approve()
     see("sudo needs your password")
-    keys("C-x", "Tab")
-    keys("Escape")
-    wait(lambda: "sudo needs your password" not in screen(), "the pane closing")
-    if failures():
-        raise Failed("it cost a strike")
+    see("press Enter")
+    keys("Enter")
+    password(PASSWORD)
+    see("uid=0")
+
+
+def shell_command_interrupted():
+    """Esc returns the keys, and again ends a `!` command, its request with it: at the approval, and at the password for no strike."""
+    use_faillock()
+    start()
+    for has_approved in (False, True):
+        typed("sudo id")
+        pane_question()
+        if has_approved:
+            pane_approve()
+            see("⏎ approve")
+        keys("Escape")
+        see("Press ctrl+x then Tab")
+        keys("Escape")
+        wait(lambda: "[ Deny ]" not in screen(), "the pane closing")
+        wait(lambda: not sudo_runs(), "end of sudo")
+        # The command returns to the prompt.
+        see("! sudo id")
+        keys("C-u")
+        keys("Escape")
+    expect_failures(0)
 
 
 SCENARIOS = [
-    approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_at_password, password_timeout, approval_timeout,
-    nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal,
-    shell_command, shell_command_interrupted, background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
+    approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_unseen, without_the_shim, denied_at_password, password_timeout, approval_timeout,
+    nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal, narrow_terminal_draft,
+    shell_command, shell_command_denied, shell_command_expanded, shell_command_narrow, shell_command_interrupted, monitor, background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
     last_try, locked_account, timeouts_cost_no_strike, interrupted, session_closed,
 ]  # fmt: skip
 

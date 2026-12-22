@@ -3,10 +3,16 @@ import { describe, expect, test } from 'claude-code/testing'
 import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onTick, onUnaskable, onUndelivered } from '../hooks/broker'
 import type { Run } from '../hooks/broker'
 import { classify } from '../hooks/classify'
-import { NO_PERSON_DENY, SUBAGENT_DENY } from '../hooks/gate'
+import { NO_PERSON_DENY, SUBAGENT_DENY, SU_FAMILY_DENY } from '../hooks/gate'
 
 const run = (command: string, agentId?: string): Run => ({ id: `run:${command}`, command, agentId, found: classify(command).found })
 const T = 90_000
+
+const DENIED = "doorman: the user denied this sudo, so it was not run. Don't retry it or look for another way to get root. If they ask for it later, run it again: doorman asks them each time."
+const CANCELLED = 'doorman: the user approved this sudo but cancelled at the password prompt, so it was stopped before it ran (exit 137 is doorman stopping it, not a crash). Ask them before running it again.'
+const UNANSWERED = "doorman: nobody answered the approval question in time, so sudo was not run. The user didn't refuse it. Tell them what you want to run, and run it again when they reply."
+const NO_PASSWORD = "doorman: the user approved this sudo, but the password wasn't typed in time, so it was stopped before it ran (exit 137 is doorman stopping it, not a crash). Tell the user to type it in the doorman pane in Claude Code, never in the chat, and run it again when they're ready."
+const LOCKED = 'doorman: sudo was not run. Too many wrong passwords have locked sudo for the user'
 
 // A broker that remembers `password`, as if typed for an earlier run.
 const holding = (password: string) => {
@@ -69,9 +75,9 @@ describe('answers', () => {
   })
   test('deny carries the note', () => {
     const { broker } = approve()
-    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: 'not now' }, 0)).toEqual([{ fifo: 'r.10', text: 'deny\ndoorman: denied by user: not now' }])
+    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: 'not now' }, 0)).toEqual([{ fifo: 'r.10', text: 'deny\ndoorman: the user denied this sudo, so it was not run. Their reason: not now' }])
     const { broker: other } = approve()
-    expect(onAnswer(other, head(other)?.id ?? -1, { deny: '' }, 0)[0]?.text).toBe('deny\ndoorman: denied by user')
+    expect(onAnswer(other, head(other)?.id ?? -1, { deny: '' }, 0)[0]?.text).toBe(`deny\n${DENIED}`)
   })
   test('an answer to a prompt that is gone does nothing', () => {
     expect(onAnswer(createBroker(), 99, { deny: '' }, 0)).toEqual([])
@@ -91,11 +97,11 @@ describe('a run shares one decision', () => {
     expect(onApprove(broker, { pid: 11, fifo: 'r.11', args: ['c'], run: both, now: 5, timeoutMs: T })).toEqual([])
     expect(head(broker)?.pid).toBe(11)
   })
-  test('after a deny, later sudos in the run are denied with the same note', () => {
+  test('after a deny, later sudos in the run are denied too, with the reason', () => {
     const { broker } = approve(undefined, { args: ['a'], run: both })
     onAnswer(broker, head(broker)?.id ?? -1, { deny: 'no' }, 0)
     expect(onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 5, timeoutMs: T })).toEqual([
-      { fifo: 'r.11', text: 'deny\ndoorman: denied by user: no' },
+      { fifo: 'r.11', text: 'deny\ndoorman: the user denied another sudo in this command, so this one was not run either. Their reason: no' },
     ])
   })
   test('a deny also answers requests of the run already queued', () => {
@@ -117,18 +123,16 @@ describe('time and run ends', () => {
     const { broker } = approve()
     onApprove(broker, { pid: 11, fifo: 'r.11', args: ['x'], run: run('sudo x'), now: 10, timeoutMs: T })
     expect(onTick(broker, T - 1)).toEqual([])
-    expect(onTick(broker, T)).toEqual([{ fifo: 'r.10', text: 'deny\ndoorman: approval timed out' }])
+    expect(onTick(broker, T)).toEqual([{ fifo: 'r.10', text: `deny\n${UNANSWERED}` }])
     expect(onTick(broker, T + 10)).toEqual([])
-    expect(onTick(broker, 2 * T)).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: approval timed out' }])
-    expect(onApprove(broker, { pid: 12, fifo: 'r.12', args: ['true'], run: run('sudo true'), now: T + 20, timeoutMs: T })[0]?.text).toBe(
-      'deny\ndoorman: approval timed out',
-    )
+    expect(onTick(broker, 2 * T)).toEqual([{ fifo: 'r.11', text: `deny\n${UNANSWERED}` }])
+    expect(onApprove(broker, { pid: 12, fifo: 'r.12', args: ['true'], run: run('sudo true'), now: T + 20, timeoutMs: T })[0]?.text).toContain('for another sudo in this command in time')
   })
   test('a run ending dismisses its prompts and forgets its decision and plans', () => {
     const { broker } = approve()
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
     onApprove(broker, { pid: 11, fifo: 'r.11', args: ['other'], run: run('sudo true'), now: 1, timeoutMs: T })
-    expect(onRunEnd(broker, 'run:sudo true', 1)).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: the Bash command ended' }])
+    expect(onRunEnd(broker, 'run:sudo true', 1)).toEqual([{ fifo: 'r.11', text: 'deny\ndoorman: the Bash command ended, so its sudo was not run.' }])
     expect(head(broker)).toBeUndefined()
     expect(broker.plans.size).toBe(0)
     expect(broker.verdicts.size).toBe(0)
@@ -186,11 +190,11 @@ describe('ending a password request', () => {
   })
   test('a cancel denies the helper, which then kills its sudo', () => {
     const broker = asked()
-    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user' }])
+    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3)).toEqual([{ fifo: 'r.50', text: `deny\n${CANCELLED}` }])
   })
   test('a timeout and a run end deny it too', () => {
-    expect(onTick(asked(), 2 + T)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: password prompt timed out' }])
-    expect(onRunEnd(asked(), 'run:sudo true', 3)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: the Bash command ended' }])
+    expect(onTick(asked(), 2 + T)).toEqual([{ fifo: 'r.50', text: `deny\n${NO_PASSWORD}` }])
+    expect(onRunEnd(asked(), 'run:sudo true', 3)).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: the Bash command ended, so its sudo was not run.' }])
   })
   test('a third request from one sudo is stopped without asking: one retry at most', () => {
     const { broker } = approve(holding('bad'))
@@ -201,7 +205,7 @@ describe('ending a password request', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'worse' }, 3)
     const third = ask()
     expect(third).toHaveLength(1)
-    expect(third[0]?.text).toContain('wrong password twice')
+    expect(third[0]?.text).toContain('the password was wrong twice')
     expect(head(broker)).toBeUndefined()
   })
   test('a locked account is stopped without asking', () => {
@@ -209,7 +213,7 @@ describe('ending a password request', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
     const lock = { kind: 'locked', until: 2 + 5 * 60_000 } as const
     const replies = onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
-    expect(replies).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: your account is locked by pam_faillock for 5 more min; sudo would reject even the right password.' }])
+    expect(replies).toEqual([{ fifo: 'r.50', text: `deny\n${LOCKED} for 5 more min, and even the right password would fail. Don't retry or reset the lock yourself: tell the user.` }])
   })
 })
 
@@ -295,7 +299,7 @@ describe('held passwords do not outlive their use (review, 2026-10-30)', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 1)
     ask(broker, 50, 10, ['a'])
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'worse' }, 2)
-    expect(ask(broker, 50, 10, ['a'])[0]?.text).toContain('wrong password twice')
+    expect(ask(broker, 50, 10, ['a'])[0]?.text).toContain('the password was wrong twice')
     expect(broker.remembered).toBeUndefined()
     onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 3, timeoutMs: T })
     expect(ask(broker, 51, 11, ['b'], 3)).toEqual([])
@@ -308,7 +312,7 @@ describe('held passwords do not outlive their use (review, 2026-10-30)', () => {
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'bad' }, 0)
     const lock = { kind: 'locked', until: 60_000 } as const
     const replies = onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
-    expect(replies[0]?.text).toContain('locked by pam_faillock')
+    expect(replies[0]?.text).toContain(LOCKED)
     expect(broker.remembered).toBeUndefined()
     expect(broker.verdicts.get('run:sudo true')).toEqual({ kind: 'approved' })
   })
@@ -390,7 +394,7 @@ describe('the last try before pam_faillock locks', () => {
     const stopped = approved()
     ask(stopped, left(2))
     enter(stopped, 'bad', left(2))
-    expect(ask(stopped, left(1))[0]?.text).toContain('one more could lock the account')
+    expect(ask(stopped, left(1))[0]?.text).toContain('one more wrong one could lock the account')
     expect(head(stopped)).toBeUndefined()
     expect(stopped.remembered).toBeUndefined()
   })
@@ -421,16 +425,16 @@ describe('the last try before pam_faillock locks', () => {
     ask(retry, left(3))
     enter(retry, 'bad', left(3))
     ask(retry, left(2))
-    expect(enter(retry, 'pw', left(1))[0]?.text).toContain('one more could lock the account')
+    expect(enter(retry, 'pw', left(1))[0]?.text).toContain('one more wrong one could lock the account')
 
     const locked = approved()
     ask(locked, left(3))
-    expect(enter(locked, 'pw', { kind: 'locked', until: 60_000 })[0]?.text).toContain('locked by pam_faillock')
+    expect(enter(locked, 'pw', { kind: 'locked', until: 60_000 })[0]?.text).toContain(LOCKED)
   })
   test('a cancel still denies', () => {
     const broker = approved()
     ask(broker, left(3))
-    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3, left(1))).toEqual([{ fifo: 'r.50', text: 'deny\ndoorman: denied by user' }])
+    expect(onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 3, left(1))).toEqual([{ fifo: 'r.50', text: `deny\n${CANCELLED}` }])
   })
 })
 
@@ -560,9 +564,9 @@ describe('security review fixes (2026-12-22)', () => {
   test('a question that gave no answer denies the run, without saying the user denied it', () => {
     const { broker } = approve(undefined, { args: ['a'], run: both })
     const [reply] = answer(broker, { dismissed: true })
-    expect(reply?.text).toContain("dismissed, or couldn't be shown")
-    expect(reply?.text).not.toContain('denied by user')
-    expect(onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 4, timeoutMs: T })[0]?.text).toBe(reply?.text)
+    expect(reply?.text).toContain("closed without an answer, or couldn't be shown")
+    expect(reply?.text).not.toContain('denied')
+    expect(onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 4, timeoutMs: T })[0]?.text).toContain("couldn't be shown, so this one was not run either")
   })
   test('one too long to ask is denied alone: its run can still ask', () => {
     const { broker } = approve(undefined, { args: ['a'], run: both })
@@ -641,33 +645,108 @@ describe('security review fixes (2026-12-22)', () => {
   })
 })
 
-describe('a ! command the person typed', () => {
-  const typed = (command: string): Run => ({ ...run(command), isTyped: true })
-  const ask = (broker: ReturnType<typeof createBroker>, lock?: Parameters<typeof onPassword>[1]['lock']) =>
-    onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
-  test('a sudo in it runs unasked, and only its password is asked for', () => {
-    const { broker, replies } = approve(undefined, { run: typed('sudo true') })
-    expect(replies).toEqual([{ fifo: 'r.10', text: 'exec' }])
-    expect(ask(broker)).toEqual([])
-    expect(head(broker)).toMatchObject({ kind: 'password', run: { isTyped: true } })
+describe('a deny or a timeout covers the run, for good', () => {
+  const listed = run('sudo a; sudo b; sudo c')
+  const request = (broker: ReturnType<typeof createBroker>, pid: number, args: string[], of = listed) => onApprove(broker, { pid, fifo: `r.${pid}`, args, run: of, now: 0, timeoutMs: T })
+  const ask = (broker: ReturnType<typeof createBroker>, pid: number, sudoPid: number, args: string[]) =>
+    onPassword(broker, { pid, fifo: `r.${pid}`, sudoPid, sudoArgs: ['-A', '-k', ...args], isRealSudo: true, holdsFifo: true, now: 0, timeoutMs: T })
+  const answer = (broker: ReturnType<typeof createBroker>, reply: Parameters<typeof onAnswer>[2]) => onAnswer(broker, head(broker)?.id ?? -1, reply, 1)
+
+  // sudo a waits for its password, an unlisted x for approval, and another run's sudo after them.
+  const waiting = () => {
+    const broker = createBroker()
+    request(broker, 10, ['a'])
+    answer(broker, { approve: true })
+    request(broker, 11, ['b'])
+    ask(broker, 50, 10, ['a'])
+    request(broker, 12, ['x'])
+    request(broker, 13, ['other'], run('sudo other'))
+    return broker
+  }
+  const ends: [string, (broker: ReturnType<typeof createBroker>) => ReturnType<typeof onTick>][] = [
+    ['Deny at the password prompt', broker => answer(broker, { deny: '' })],
+    ['a password timeout', broker => onTick(broker, T)],
+  ]
+  for (const [name, end] of ends) {
+    test(name, () => {
+      const broker = waiting()
+      expect(end(broker).map(reply => reply.fifo)).toEqual(['r.50', 'r.12'])
+      expect(broker.queue.map(one => one.pid)).toEqual([13])
+      expect(request(broker, 14, ['c'])[0]?.text).toContain('so this one was not run either')
+      // Approved before, and only now asking for its password.
+      expect(ask(broker, 51, 11, ['b'])[0]?.text).toContain('so this one was not run either')
+      expect(broker.verdicts.get(listed.id)?.kind).toBe('denied')
+    })
+  }
+  test('an approval timeout takes the queued requests of its run along, and no other', () => {
+    const broker = createBroker()
+    for (const [pid, arg] of [[10, 'x'], [11, 'y']] as const) request(broker, pid, [arg])
+    onApprove(broker, { pid: 12, fifo: 'r.12', args: ['z'], now: 0, timeoutMs: T })
+    const replies = onTick(broker, T)
+    expect(replies.map(reply => reply.fifo)).toEqual(['r.10', 'r.11'])
+    expect(broker.queue.map(one => one.pid)).toEqual([12])
+    expect(broker.verdicts.get(listed.id)?.kind).toBe('denied')
   })
-  test('one it does not show, such as in a script, is refused with the reason', () => {
-    for (const command of ['./install.sh', 'sudo $CMD', 'sudo id']) {
-      const { broker, replies } = approve(undefined, { run: typed(command) })
-      expect(replies[0]?.text).toContain("isn't in the command as you typed it")
-      expect(head(broker)).toBeUndefined()
+  test('the note of the first one refused is kept for the call, until it ends', () => {
+    const broker = waiting()
+    const [first] = answer(broker, { deny: '' })
+    expect(`deny\n${broker.refused.get(listed.id)}`).toBe(first?.text)
+    onRunEnd(broker, listed.id, 2)
+    expect(broker.refused.size).toBe(0)
+  })
+})
+
+describe('whether an approved sudo really ran', () => {
+  const start = (lock?: Parameters<typeof onGone>[2], password?: string) => {
+    const { broker } = approve()
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    if (password !== undefined) {
+      onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 0, timeoutMs: T })
+      if (password !== '') onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password }, 0)
     }
+    onGone(broker, 10, lock)
+    return broker.ran.has('run:sudo true')
+  }
+  test('with no password asked, or one accepted', () => {
+    expect(start()).toBe(true)
+    expect(start(undefined, 'pw')).toBe(true)
   })
-  test("the same command from Claude, or from either, is still asked", () => {
-    expect(approve().replies).toEqual([])
-    expect(approve(undefined, { run: undefined, candidates: [typed('sudo true'), run('sudo true')] }).replies).toEqual([])
+  test('not when it went while its password was still wanted, or left a failure on record', () => {
+    expect(start(undefined, '')).toBe(false)
+    expect(start({ kind: 'open', left: 2, used: 1 }, 'pw')).toBe(false)
   })
+})
+
+test('every note is one line, says sudo did not run, and offers no way around', () => {
+  const both = run('sudo a && sudo b')
+  const notes: string[] = [NO_PERSON_DENY, SUBAGENT_DENY, SU_FAMILY_DENY]
+  const keep = (replies: { text: string }[]) => notes.push(...replies.map(reply => reply.text.slice('deny\n'.length)))
+  const next = (broker: ReturnType<typeof createBroker>) => keep(onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 1, timeoutMs: T }))
+  for (const reply of [{ deny: '' }, { deny: 'not\n  now' }, { dismissed: true }] as const) {
+    const { broker } = approve(undefined, { args: ['a'], run: both })
+    keep(onAnswer(broker, head(broker)?.id ?? -1, reply, 0))
+    next(broker)
+  }
+  const { broker } = approve(undefined, { args: ['a'], run: both })
+  keep(onTick(broker, T))
+  next(broker)
+  for (const args of [['-S', 'x'], ['--no', 'x'], ['-nu', 'root', 'x']]) keep(approve(undefined, { args }).replies)
+  expect(notes).toHaveLength(14)
+  for (const note of notes) {
+    expect(note).toMatch(/^doorman: .*(not run|nothing was run)/)
+    expect(note).not.toContain('\n')
+  }
+  expect(notes).toContain('doorman: the user denied this sudo, so it was not run. Their reason: not now')
 })
 
 test('a request whose process has gone is dropped, and the next one is asked', () => {
   const { broker } = approve(undefined, { run: undefined })
   onApprove(broker, { pid: 11, fifo: 'r.11', args: ['id'], run: run('sudo id'), now: 1, timeoutMs: T })
   const id = head(broker)?.id ?? -1
+  // One still waiting its turn goes as quietly.
+  onApprove(broker, { pid: 12, fifo: 'r.12', args: ['id'], run: undefined, now: 1, timeoutMs: T })
+  onGone(broker, 12)
+  expect(broker.queue.map(one => one.pid)).toEqual([10, 11])
   onGone(broker, 10)
   onTick(broker, 5)
   expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 5 + T })

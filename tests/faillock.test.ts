@@ -2,9 +2,9 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { isLastTry, lockState, parseFaillock, parseFaillockConf } from '../hooks/faillock'
 
-// The shape faillock printed on the dev machine (2026-10-30, TZ=UTC0).
+// The shape faillock prints with TZ=UTC0 (seen 2026-10-30).
 const table = (...rows: string[]) =>
-  ['zyrus:', 'When                Type  Source                                           Valid', ...rows].join('\n') + '\n'
+  ['tester:', 'When                Type  Source                                           Valid', ...rows].join('\n') + '\n'
 const row = (when: string, valid = 'V') => `${when} SVC   sudo                                                 ${valid}`
 const at = (when: string) => Date.parse(`${when.replace(' ', 'T')}Z`)
 

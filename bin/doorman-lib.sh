@@ -6,20 +6,20 @@ doorman_ask() {
   DOORMAN_STATUS=deny
   DOORMAN_NOTE=
   if ! { [ -p "$DOORMAN_DIR/req" ] && kill -0 "$(cat "$DOORMAN_DIR/listener.pid" 2>/dev/null)" 2>/dev/null; }; then
-    DOORMAN_NOTE="doorman isn't running, so sudo was not run. Restart the Claude Code session."
+    DOORMAN_NOTE="doorman has stopped, so sudo was not run. Ask the user to restart Claude Code; don't call sudo another way."
     return 0
   fi
   doorman_id="$$.$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
   doorman_fifo="$DOORMAN_DIR/r.$doorman_id"
   if ! mkfifo -m 600 "$doorman_fifo"; then
-    DOORMAN_NOTE='doorman: could not create its reply FIFO'
+    DOORMAN_NOTE="doorman: it couldn't set up its request, so sudo was not run. Tell the user."
     return 0
   fi
   # Held open on fd 4 for the whole wait: the mod checks this process holds it.
   exec 4<>"$doorman_fifo"
   # The watchdog keeps none of the caller's stdio: an orphaned sleep holding the
   # Bash tool's output pipe would keep the Bash call from ending.
-  ( sleep "${DOORMAN_WAIT:-105}" 4>&-; printf 'deny\ndoorman: no answer from the doorman prompt\n' >&4 ) </dev/null >/dev/null 2>&1 &
+  ( sleep "${DOORMAN_WAIT:-105}" 4>&-; printf 'deny\ndoorman: no answer came in time, so sudo was not run. Ask the user before running it again.\n' >&4 ) </dev/null >/dev/null 2>&1 &
   doorman_watchdog=$!
   # Opened read-write so the write never blocks, even with no listener reading.
   printf '%s %s %s\n' "$1" "$$" "r.$doorman_id" 1<>"$DOORMAN_DIR/req"

@@ -5,9 +5,13 @@
   <img src="assets/logo/logo-wordmark.svg" alt="doorman" height="72">
 </picture>
 
+<br>
+
 </div>
 
 **Claude asks for sudo. You decide, command by command.**
+
+![doorman's question in Claude Code. Claude wants to run sudo apt install and sudo systemctl enable for nginx, and the choices are Deny, Approve, or typing a reason](assets/approve.png)
 
 [![Tested on Claude Code 2.1.355](https://img.shields.io/badge/Claude_Code-tested_on_2.1.355-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -30,10 +34,8 @@ Then restart Claude Code.
 
 - **Linux**, with `sudo` or `sudo-rs` and GNU findutils. Tested on Ubuntu 26.10 (sudo-rs), Fedora 45 and Arch. It doesn't work on Alpine, whose BusyBox `find` can't run the check doorman makes before it sends a password.
 - **A sudo that asks for one password.** One-time codes and other second prompts aren't supported: doorman takes a second question from the same `sudo` to mean the password was wrong.
-- **Claude Code in a terminal.** Tested only on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
+- **Claude Code's command-line app, in a terminal.** That is the only place doorman has been tested. The desktop app and the VS Code extension aren't supported for now, and may be later. In `claude -p`, `sudo` is refused with a message, since nobody can answer. Tested on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
 - **`secret-tool`** and a running keyring, only if you turn on saving the password.
-
-doorman is for the terminal only. In `claude -p`, `sudo` is refused with a message, since nobody can answer. The desktop app and the VS Code extension are meant to refuse it too, but haven't been tried.
 
 ## What it looks like
 
@@ -51,7 +53,7 @@ Deny    Approve
 ```
 
 - **Approve** runs it. The one approval covers the `sudo` commands listed. Any other `sudo` from the same run, such as one inside a script, asks again. A command that runs in the background keeps its approval, or its refusal, until it ends.
-- **Deny**, or Esc, refuses every `sudo` in that run.
+- **Deny**, or Esc, refuses every `sudo` in that run. So does Deny at the password, or not answering in time.
 - **Other** denies too, and sends Claude what you type as the reason.
 
 If sudo wants a password, a pane opens:
@@ -68,17 +70,17 @@ Approve  Deny
 The blocks show doorman's wording. Claude Code decides how the dialog and the pane are drawn.
 
 - Type the password only when the field is showing. If the pane says to press ctrl+x then Tab first, your keys are still going to Claude.
-- In a narrow terminal, a line above the prompt says `press 1` to open the pane.
+- In a narrow terminal, a line above the prompt says `press Enter` to open the pane. If you have text in the prompt, Enter would send it, so press Ctrl+S to stash the text first. Ctrl+S brings it back afterwards.
 - While sudo waits for a password, a one-word message to Claude is held back once, in case it is the password. Send the same word again within 30 seconds to send it.
 
 ## How it behaves
 
 - **Remembering.** A typed password is kept in memory for 5 minutes, so the next command needs only Approve. To drop it, choose **Approve, type password again** in the dialog: doorman forgets it, deletes it from the keyring if it was saved there, and the pane asks for a new one. **Forget password** does the same without approving anything, but you will rarely see it: the pane opens only when there is no password to send, so the button shows only if you typed one for another `sudo` while this one waited.
-- **Permission prompts.** A command made only of `sudo` calls skips Claude Code's own permission prompt and the auto mode check: doorman's question is its only review. Your own permission rules and hooks still apply. The first `sudo` of a session may still get both. A command that mixes `sudo` with anything else gets Claude Code's usual review, and then doorman's.
+- **Permission prompts.** A command made only of `sudo` calls skips Claude Code's own permission prompt and the auto mode check: doorman's question is its only review. One too long for the question to show whole gets both. Your own permission rules and hooks still apply. The first `sudo` of a session may still get both. A command that mixes `sudo` with anything else gets Claude Code's usual review, and then doorman's.
 - **Passwordless commands.** A `NOPASSWD` command still needs your approval. It never asks for a password.
-- **Your own `!` commands.** A `sudo` you type after `!` runs without the question, since you typed it, and asks for the password as usual. A `sudo` inside a script you start that way is refused: Claude Code can't show the question then.
+- **Your own `!` commands.** Claude Code can't show its question while a `!` command runs, so doorman asks about a `sudo` in one, or in a script it starts, in its own pane. The focus starts on Deny: to approve, press Tab, then Enter. The pane then asks for the password if `sudo` wants one. If a request like that appears and you didn't just run something, deny it.
 - **Several at once.** Requests are asked one at a time.
-- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer. After a request times out, its question can stay on screen: press Esc.
+- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. After a request times out, its question can stay on screen: press Esc.
 - **Subagents** can't use `sudo` unless you turn on **Let subagents ask for sudo**.
 
 ## What it refuses
@@ -167,7 +169,7 @@ doorman can leave its request folders behind: `$XDG_RUNTIME_DIR/doorman/`, which
 ## Privacy
 
 - doorman has no telemetry and makes no network calls. It sends nothing to its author.
-- Claude sees the output of the commands you approve, and why one was refused, with any reason you typed. It isn't given your password.
+- Claude sees the output of the commands you approve, and why one was refused, with any reason you typed. After the first `sudo` it also gets a short note, which you don't see, that nothing is cached and you are asked each time. It isn't given your password.
 - The approval question, with the command in it, goes wherever Claude Code shows its questions, including your phone if Remote Control is on.
 - The password is held in memory, and written to your keyring only if you turn that on.
 - To do its job, doorman reads process information under `/proc`, your `PATH`, `/etc/security/faillock.conf` and your `faillock` record.
