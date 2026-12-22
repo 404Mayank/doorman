@@ -6,9 +6,9 @@ Anything marked **(unverified)** is inferred and still to be tested ([DOCS.md §
 
 ## Security model
 
-Claude's Bash commands and every hook run as the user. Anything a hook can read, Claude can read. So a stored or encrypted password the hook can decrypt is reachable (for example `secret-tool lookup …`). An approval click can also be faked: `wtype` and `makoctl` are installed and could likely click a zenity "Allow" button **(unverified)**.
+Claude's Bash commands and every hook run as the user. Anything a hook can read, Claude can read. So a stored or encrypted password the hook can decrypt is reachable (for example `secret-tool lookup …`). A click in a desktop dialog can also be faked: a tool such as `wtype` could likely press a zenity "Allow" button **(unverified)**.
 
-The Claude Code sandbox can't hide the password either. Commands that start with `sudo` always stay inside the sandbox, and sudo can't elevate from inside it. The sandbox isn't configured on the dev machine.
+The Claude Code sandbox can't hide the password either. Commands that start with `sudo` always stay inside the sandbox, and sudo can't elevate from inside it.
 
 So nothing that stores a password is a security boundary. By default doorman holds the password in memory only (D15). With `rememberAcrossSessions` on (D16) it is also saved in the keyring, where `secret-tool lookup` gives it to Claude while the keyring is unlocked; the option's description says so. doorman is a consent and convenience system, not a lock.
 
@@ -20,10 +20,10 @@ Residual risks:
 - Bash calls with the identical command, running at once, can't be told apart: Claude Code puts nothing per call on the process (checked 2026-12-22, 2.1.355). The dialog names the loops the request may come from. A call whose shell already had a request matched to it is told apart by that shell's pid. With `allowSubagents` off, it is asked if one of them is the main session.
 - Once an approved sudo has authenticated, sudo's own credential cache lets another sudo in the same Bash run (only that run, [gotchas](./gotchas.md#sudos-credential-cache-stays-inside-one-bash-call-verified-2026-10-27)) skip the password. The shim passes `-k`, so only a sudo that skips the shim can use the cache.
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
-- A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). D28 arms D21 only after a verified shim request for a sudo listed in a sudo-only run, which shows that a bare `sudo` reaches the shim.
+- A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. D28 arms D21 only after a verified shim request for a sudo listed in a sudo-only run, which shows that a bare `sudo` reaches the shim.
 - D21's root-shell exclusion is best effort: an editor or pager that sudo runs can still spawn a shell, and the doorman prompt is then the only review.
 - Approval runs through `$.ui.ask`, a `tool.call` of `AskUserQuestion` that passes every other installed plugin's hooks. A plugin that answers questions by itself would answer doorman's too. Deny comes first, which helps only against one that picks the first option, or the engine's idle auto-resolve.
-- `su`, `doas` and polkit tools can't use the pane. On the dev machine, `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open hyprpolkitagent's dialog outside the CLI.
+- `su`, `doas` and polkit tools can't use the pane. `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open the desktop's own polkit dialog, outside Claude Code.
 
 ## Pieces
 
@@ -116,7 +116,7 @@ A line that isn't strict returns no findings and is never sudo-only.
 | `su`, `pkexec`, `run0` or `doas` as a command word of a strict line | anyone | deny: `SU_FAMILY_DENY` in `hooks/gate.ts`, which points to sudo |
 | sudo, in a strict line | subagent or teammate (`agentId` set), `allowSubagents` off | deny: `SUBAGENT_DENY` in `hooks/gate.ts` |
 | sudo, in a strict line | subagent or teammate, `allowSubagents` on, session not interactive (`session.start`'s `isInteractive`) | deny: `NO_PERSON_DENY` |
-| sudo, in a strict line | main loop with `approver` not `person` (absent, or `host` until host surfaces are checked) | deny: `NO_PERSON_DENY` in `hooks/gate.ts` |
+| sudo, in a strict line | main loop with `approver` not `person` (absent, or `host`: the desktop app and the SDK, § Out of scope) | deny: `NO_PERSON_DENY` in `hooks/gate.ts` |
 | `isSudoOnly` (`sudo pacman -S foo`, `sudo a && sudo b`; not `sudo -i` or `sudo bash …`) | a person to ask | `next(e)`, then turn a plain mode `ask` into `allow` (D21). The doorman prompt is then the only review, and it happens before anything runs. |
 | anything else: mixed (`make && sudo make install`, `sudo a \| grep x`), not strict, or nothing | a person to ask | `next(e)` unchanged: the classifier, or the dialog in default mode, reviews the command as usual |
 
@@ -202,7 +202,7 @@ With `deny = 1` in `faillock.conf` every try is the last, so remembering has no 
 - Only a single password prompt is supported. A second one from the same sudo, such as a one-time code, is taken for a rejected password.
 - A password containing a braille character (U+2801 to U+28FF) confuses the mask (`unmask` in `hooks/pane.tsx`), so sudo gets a wrong password and asks again.
 - A render that lands after newer keystrokes could redraw fewer cells, and the next change would then drop the characters in between **(unverified: depends on how the engine reconciles `value`)**.
-- The same-user race in § Verification's residual. An open item would tell Claude, through the mod's system prompt, never to touch doorman's FIFOs; that needs D12 revisited (DOCS.md, open checks).
+- The same-user race in § Verification's residual. An open item would tell Claude, through the mod's system prompt, never to touch doorman's FIFOs; that needs D12 revisited ([DOCS.md § Current state](./DOCS.md#current-state)).
 
 **Other plugins:** the password crosses `$.process.run`'s stdin and stdout (the saved password's lookup) and the pane's `ui.input`, which are events another installed plugin can hook (gotchas § Mod API).
 
@@ -259,7 +259,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **Opens only when sudo asks for a password** and none is held: a password request in the queue. A NOPASSWD command, or one inside the remember window, never shows it. It asks for focus right after the dialog was answered, when the prompt usually has the keys over an empty composer.
 - **Shows,** kept short (user, 2026-10-30):
   - "sudo needs your password", or "Wrong password: one more try" on a retry, with the seconds left and how many requests wait behind it;
-  - `$ sudo …` (the approved argv), and "Claude ran: …" in dim when it says more than that line. Both are cut short: the dialog showed the sudo whole, and a pane seated inline wraps a long line and pushes its title out of view;
+  - `$ sudo …` (the approved argv), and "Claude ran: …" ("You ran: …" for a `!` command) in dim when it says more than that line. Both are cut short: the dialog showed the sudo whole, and a pane seated inline wraps a long line and pushes its title out of view;
   - "Asked by: the real sudo, pid N" in dim (D9);
   - the wrong passwords left once some are used, or the last-try warning (§ Password).
 - **Takes:**
@@ -287,11 +287,11 @@ Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register
 | `timeoutSeconds` | 90 | Prompt timeout. `DOORMAN_WAIT` follows it: twice that, plus 15 s |
 | `rememberMinutes` | 5 | Keep the password in memory across Bash runs; 0 = only for the current run. Off whatever the value when `/proc/sys/kernel/yama/ptrace_scope` is 0 or missing (D15) |
 | `rememberAcrossSessions` | off | Save the password in the Secret Service keyring with `secret-tool` (§ Saved password). The description carries the warning |
-
 | `allowSubagents` | off | Ask a subagent's or teammate's sudo in the main session's dialog instead of denying it (§ Gate, § Approval dialog) |
 
 A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped.
 
 ## Out of scope
 
-ssh/git askpass and an ssh relay (D8), macOS, Windows, sudoers changes (D7).
+- The desktop app and the VS Code extension, for now (user, 2026-12-22). The gate denies sudo where `approver` is `host`. Neither has been tried.
+- ssh/git askpass and an ssh relay (D8), macOS, Windows, sudoers changes (D7).

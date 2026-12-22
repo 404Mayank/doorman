@@ -2,7 +2,7 @@
 
 > Context material: the 2026-10-25 research behind doorman. It isn't kept current: decisions live in [decisions.md](../decisions.md), behavior in [spec.md](../spec.md), verified facts in [gotchas.md](../gotchas.md).
 
-Sources: the original sudo conversation, session `941056a7-906b-4810-b8d2-f4a68b7096da` (2026-10-16), and the design session `89b3b39a-6711-4ee6-967f-c1bfbdc1a7a4` (2026-10-25).
+Sources: two design sessions, 2026-10-16 and 2026-10-25.
 
 ## The goal
 
@@ -12,16 +12,6 @@ Claude can use sudo with the same kind of approval as Claude Code's manual-appro
 - a timeout;
 - the password is held somewhere the agent can't read;
 - it lives inside Claude Code (CLI and desktop app, ideally Remote Control), not in a separate system dialog like `sudoplz`'s zenity popup.
-
-## Dev machine (2026-10-25)
-
-- Linux, niri session. Claude Code 2.1.296 at first check, 2.1.308 by the end. Permission mode `auto`.
-- Present: `su`, `pkexec`, `run0`. Absent: `doas`, `sudo-rs`.
-- `hyprpolkitagent` running. `wtype` and `makoctl` installed.
-- No fingerprint reader or security key found. No `sandbox` key in `~/.claude/settings.json`.
-- `/etc/sudoers` isn't readable without root, so the sudo timestamp settings are unknown.
-
-Later facts are in [gotchas.md](../gotchas.md#machine-facts-verified-2026-10-27).
 
 ## Prior art
 

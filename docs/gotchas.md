@@ -22,7 +22,7 @@ Probe: a helper that logs `/proc/$PPID/status`, prints to stderr and exits 1, ru
 
 ## NOPASSWD rules skip askpass (verified 2026-10-27)
 
-The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them without a password). sudo runs those commands without calling the askpass helper. Only the shim's approval step (D17) sees them.
+`sudo -n -l` lists the user's `NOPASSWD` entries without a password. sudo runs those commands without calling the askpass helper. Only the shim's approval step (D17) sees them.
 
 ## sudo option parsing (verified 2026-10-28, sudo 1.9.17p2)
 
@@ -39,7 +39,7 @@ The dev machine's sudoers has `NOPASSWD` entries (`sudo -n -l` lists them withou
 - A successful sudo clears the failures: `system-auth` runs `pam_faillock.so authsucc`. After a wrong try and then the right one, `faillock` showed no rows, while the sudo log kept the failure (seen 2026-10-30).
 - While the account is locked, the correct password is rejected with "Sorry, try again", and those attempts aren't recorded.
 - After a wrong password, sudo calls askpass again, up to 3 tries (`passwd_tries`). A deny (helper exit 1) stops it.
-- From pam_faillock's source (`check_tally`, read 2026-10-30, not run): it counts valid failures within `fail_interval` of the *latest* failure, not of now, and locks while `now <= latest + unlock_time`. Once that passes, the next attempt voids every old row (`FAILLOCK_FLAG_UNLOCKED`), even though `faillock --user` still lists them as `V` until then. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file, and this machine's PAM lines pass none.
+- From pam_faillock's source (`check_tally`, read 2026-10-30, not run): it counts valid failures within `fail_interval` of the *latest* failure, not of now, and locks while `now <= latest + unlock_time`. Once that passes, the next attempt voids every old row (`FAILLOCK_FLAG_UNLOCKED`), even though `faillock --user` still lists them as `V` until then. Arguments on the `pam_faillock.so` line in `/etc/pam.d` would override `faillock.conf`. doorman reads only the file.
 
 - **Interrupting Claude cost a strike** (verified 2026-12-22 on Fedora and Arch): Esc or closing the terminal while the password prompt waits signals the Bash call's processes. The helper died of it, and the sudo left behind counted a failed try. So the helper traps HUP, INT and TERM, and kills its sudo as on any other failure. sudo-rs counted none even without the trap.
 
@@ -91,9 +91,9 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - `=cmd` expansion fires after a leading empty quote: `sudo ''=bash` passes `/usr/bin/bash` to sudo. bash keeps it literal.
 - These are why the classifier rejects those characters and constructs instead of parsing them (D19).
 
-## Machine facts (verified 2026-10-27)
+## Reading another process's memory (verified 2026-10-27)
 
-`kernel.yama.ptrace_scope` = 1: a process can't read the memory of a process that isn't its own child. `DISPLAY=:0` and `WAYLAND_DISPLAY=wayland-1` are set in Claude's Bash. `SSH_ASKPASS` and `GIT_ASKPASS` are unset. `/usr/bin/zenity` and `/usr/bin/secret-tool` are installed, and gnome-keyring provides `org.freedesktop.secrets`.
+With `kernel.yama.ptrace_scope` at 1, a process can't read the memory of a process that isn't its own child. Remembering the password relies on it (D15).
 
 ## Mod API (Claude Code 2.1.308 docs)
 
@@ -101,7 +101,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 - **A `!` command** (verified 2026-12-22, 2.1.355): it runs in the same shell wrapper as a Bash call, but raises no `tool.call` or `prompt.submit`. Its `session.append` (`<bash-input>`) comes once it has ended. Before it runs, `ui.render` on `PromptHint` has `isShellMode`, and Enter raises `ui.key` with `action: 'chat:submit'`. While it runs, a `$.ui.ask` dialog isn't drawn, and a pane is, with the keyboard.
 - A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
-- The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.
+- The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone. Since 2.1.355 the types list `Input` and `Select` there too, sent only to an app that says it draws them; a phone on Remote Control still draws no pane (user reports on anthropics/claude-code#103763 and #99217, to 2.1.353).
 - In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
 - A `Text` line wider than the pane is clipped, not wrapped (seen live 2026-10-30). In the classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, also a fallback after a failed start) the inline pane wraps it, and rows past its height go off the top (seen 2026-12-22, `tests/e2e`).
 - `autoFocus` places the focus ring only when the pane takes the keyboard. When the next prompt replaces the tree in a pane that's already focused, the ring stays where it was, such as on Deny (seen live 2026-10-30).
@@ -111,7 +111,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
   - Why it fails: none of the mod's own `tool.call` hooks is called for its own `$.ui.ask`, not only the calling hook.
   - Whether a live session differs is **(unverified)**.
   - So a leftover dialog stays until the person answers it or presses Esc. Claude's turn goes on regardless.
-  - On Android Remote Control, a leftover dialog stays up after the timeout, and the back button doesn't close it (user, 2026-10-30). A cancel option on `$.ui.ask` is the fix: requested in [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) (2026-10-30). Once it lands, doorman can close a dialog whose request ended, from `onTick` and `onRunEnd`.
+  - On Android Remote Control, a leftover dialog stays up after the timeout, and the back button doesn't close it (user, 2026-10-30). A cancel option on `$.ui.ask` is the fix. The request for one, [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162), was closed as stale on 2026-12-10, and 2.1.355 has none. If one lands, doorman can close a dialog whose request ended, from `onTick` and `onRunEnd`.
 - `$.ui.log` already prefixes the plugin's name, so a text starting `doorman: ` shows it twice (seen live 2026-10-30).
 - **Only a `Pane` and the band hold a focus ring** (`UiFocusComponent`). A `ui.render` tree for `AskUserQuestion` must keep the engine's dialog node, with nothing below it. So the native question dialog can't host a masked field, and its "Other" box is plain text (from the types, 2026-10-30).
 - **Where a pane is seated is the surface's choice:** docked beside the transcript in fullscreen from 110 columns, otherwise inline above the prompt. `rows` sizes the inline block, `holdToasts` and `closeOnEscape` make it act as a dialog, and a mod can't force inline.

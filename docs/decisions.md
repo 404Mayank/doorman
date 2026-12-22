@@ -6,15 +6,15 @@
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | Build as a **mod** (a plugin with a hooks module), not a classic shell-hook plugin | A mod can draw a pane with a text input inside the CLI and desktop app. A classic hook can only call an external dialog (zenity), which the user disliked. |
+| D1 | Build as a **mod** (a plugin with a hooks module), not a classic shell-hook plugin | A mod can draw a pane with a text input inside Claude Code. A classic hook can only call an external dialog (zenity), which the user disliked. |
 | D2 | **Write doorman from scratch.** cc-askpass is a reference only (rules in [conventions.md](./conventions.md)). | User, 2026-10-27: cc-askpass was looked up only for comparison and didn't meet their needs. Replaces the earlier "trimmed fork" plan. |
 | D3 | ~~Approval = the native permission dialog via a `tool.check` `ask`~~ **Replaced by D17.** | It cost two steps (approve, then type), and a deny at the password step can count as a failed login under pam_faillock ([gotchas](./gotchas.md#pam_faillock-locks-sudo-after-failed-attempts-verified-2026-10-27)). |
-| D4 | The password is typed **locally in the pane only**, never in an `AskUserQuestion` or Remote Control dialog | A dialog answer becomes part of the transcript the model reads, and its free-text field isn't masked. The mobile surface has no `Input` anyway ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). |
+| D4 | The password is typed **locally in the pane only**, never in an `AskUserQuestion` or Remote Control dialog | A dialog answer becomes part of the transcript the model reads, and its free-text field isn't masked. A phone doesn't draw a mod's pane anyway ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). |
 | D5 | **Subagents are denied sudo by default.** With the `allowSubagents` option on, a subagent's or teammate's sudo, background ones included, is asked in the main session's approval dialog wherever a person is at the prompt. The dialog names the agent and its task, and shows its own reason labelled as unchecked. NOT a doorman tool for the reason: the Bash call's `description` already carries one. | Denied by default: the person didn't start that command directly. The option: user, 2026-10-30 and 2026-12-22 ("Build it for v1"). The reason is labelled because a model wrote it and prompt injection could steer it (agent). |
 | D6 | `su`, `pkexec`, `run0` and `doas` are **denied with a redirect to `sudo`** | They can't take a password in the pane. |
 | D7 | By default, store nothing on disk (D16 is the opt-in exception). **No sudoers changes are required.** sudo's default credential timeout is acceptable. A custom timeout is fine only if it can change live from settings without being intrusive. | User, 2026-10-27: doorman must be plug and play. Replaces the earlier plan for a `timestamp_timeout=0` sudoers drop-in. |
 | D9 | Show the Bash command a request came from ("Claude ran") in the pane, and on a password prompt the verified asker ("Asked by: the real sudo, pid N"). Approval is asked in Claude Code's dialog, with the same facts in its question | Cheap, and it's the user's check against a program faking a prompt. User chose password prompts only, 2026-10-30: an approve prompt's asker is always the shim, which "Claude ran" already covers. |
-| D10 | **Linux only** for now, and any mainstream Linux, not only the dev machine's setup. Tested on Ubuntu (sudo-rs), Fedora and Arch. | User: doesn't use macOS or Windows; wants other people to be able to use it, and at most 3 distros tested (2026-12-22). |
+| D10 | **Linux only** for now, and any mainstream Linux, not only the setup it was built on. Tested on Ubuntu (sudo-rs), Fedora and Arch. | User: doesn't use macOS or Windows; wants other people to be able to use it, and at most 3 distros tested (2026-12-22). |
 | D11 | **Plug and play:** installs as a plugin with no root or system setup | User: meant for others to install. |
 | D12 | **No system-prompt note and no required flags** (such as telling Claude to use `-A`): doorman intercepts on its own | User, 2026-10-27. |
 | D13 | A command that only mentions sudo (in a string, argument or commit message) **must not trigger** doorman. Detection must handle edge cases, not plain word matching. | User, 2026-10-27. Replaces the earlier "deliberately broad matching". |
@@ -49,7 +49,7 @@
 | **A. Type the password each time** (in-CLI pane or zenity askpass) | No | Only within sudo's credential cache after you typed it | Approve, then type |
 | B. Stored password (`sudoplz`, keyring askpass) | Yes | Yes (the agent can read what a hook can read) | One click |
 | C. Root helper service with phone approval (ntfy/Telegram) | No | No (the decision is on the phone) | Tap on phone. Most work. |
-| D. FIDO key with `pam_u2f` | No | No (needs a physical touch) | Approve, then touch. Needs a security key; none found on this laptop. Not verified to work through sudo without a terminal. |
+| D. FIDO key with `pam_u2f` | No | No (needs a physical touch) | Approve, then touch. Needs a security key. Not verified to work through sudo without a terminal. |
 
 **Chosen: A.** Revisit D if a security key is bought, or C if phone approval is wanted.
 
@@ -68,7 +68,7 @@ sudo runs the `SUDO_ASKPASS` program and takes what it prints to stdout as the p
 ### Mod vs classic plugin
 
 A mod wins on:
-- a pane with a text input inside the CLI and desktop app;
+- a pane with a text input inside Claude Code;
 - starting the listener and setting `SUDO_ASKPASS` for Claude's commands without rewriting each one;
 - timers (`$.clock`) for the timeout;
 - testing with `claude plugin test`.

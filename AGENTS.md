@@ -1,6 +1,6 @@
 # doorman
 
-A Claude Code mod (a plugin with a hooks module) that lets Claude run `sudo` only after the user approves each command, with the password typed into a pane inside Claude Code and never shown to the model. It must install and work with no setup, and it targets Linux only.
+A Claude Code mod (a plugin with a hooks module) that lets Claude run `sudo` only after the user approves each command, with the password typed into a pane inside Claude Code and never shown to the model. It must install and work with no setup, and it targets Linux only, and Claude Code's command-line app only (the desktop app and VS Code may come later).
 
 **Docs:** [docs/DOCS.md](docs/DOCS.md) has indexes by task and by doc, plus the current state. Read it before exploring.
 **Gotchas:** [docs/gotchas.md](docs/gotchas.md) covers verified sudo and mod-API behavior. Read it before designing or building.

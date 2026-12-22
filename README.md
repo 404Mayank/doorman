@@ -30,10 +30,8 @@ Then restart Claude Code.
 
 - **Linux**, with `sudo` or `sudo-rs` and GNU findutils. Tested on Ubuntu 26.10 (sudo-rs), Fedora 45 and Arch. It doesn't work on Alpine, whose BusyBox `find` can't run the check doorman makes before it sends a password.
 - **A sudo that asks for one password.** One-time codes and other second prompts aren't supported: doorman takes a second question from the same `sudo` to mean the password was wrong.
-- **Claude Code in a terminal.** Tested only on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
+- **Claude Code's command-line app, in a terminal.** That is the only place doorman has been tested. The desktop app and the VS Code extension aren't supported for now, and may be later. In `claude -p`, `sudo` is refused with a message, since nobody can answer. Tested on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
 - **`secret-tool`** and a running keyring, only if you turn on saving the password.
-
-doorman is for the terminal only. In `claude -p`, `sudo` is refused with a message, since nobody can answer. The desktop app and the VS Code extension are meant to refuse it too, but haven't been tried.
 
 ## What it looks like
 
