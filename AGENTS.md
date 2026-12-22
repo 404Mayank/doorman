@@ -7,6 +7,7 @@ A Claude Code mod (a plugin with a hooks module) that lets Claude run `sudo` onl
 
 - Write doorman from scratch. cc-askpass is a reference only: borrow an idea or snippet only when it is genuinely the best fit, never as a shortcut ([conventions](docs/conventions.md)).
 - Check each design decision and method against the Claude Code docs (the mod types file and `reference.md`), and mark anything not checked as **(unverified)**.
+- Check with `claude plugin validate --strict .`, `claude plugin test .`, `npx -y -p typescript tsc -p .` and `sh tests/shell/run.sh`, then `sh tests/e2e/run.sh` (Docker). Never run a real sudo or use a real password while testing.
 - Nothing may require root or system changes to install. No macOS or Windows code paths.
 
 Before changing a feature, read what the docs say it's for, how it should behave and what was tried. Build for that intent, and say so if the request conflicts with it.

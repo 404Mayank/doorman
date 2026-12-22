@@ -14,11 +14,10 @@ Probe: a helper that logs `/proc/$PPID/status`, prints to stderr and exits 1, ru
 | When the helper exits 1 with no output, sudo prints `no password was provided` and stops after one helper call. It doesn't retry. | A deny doesn't bring the prompt back. |
 | The helper's parent is `sudo` with `Uid: <user> 0 0 0` (effective uid 0). | A process running as the user can't fake this, so it proves the request comes from the real sudo. |
 
-## sudo's credential cache stays inside one Bash call (verified 2026-10-27)
+## sudo's credential cache (verified 2026-12-22)
 
-- `sudo -A -v && sudo -n true` in a single `!` command succeeded: the cache works within one shell.
-- `sudo -n true` from a separate Bash call 9 s later failed with `a password is required`.
-- So one Bash run can't reuse a login from another run. Within a run it can, which is why the shim passes `-k`.
+- **`sudo -A -k <command>` leaves the cache alone,** neither using nor updating it: a `sudo -n true` right after it, in the same shell, was refused, and one after `sudo -A -k -v` too. A cache an earlier plain `sudo -A true` had filled still worked afterwards. The same on sudo 1.9.17p2 (Fedora) and sudo-rs 0.2.14 (Ubuntu), in containers. The shim always passes `-k`, so a doorman sudo leaves nothing to reuse.
+- **Without `-k`** the cache works within one shell, but not from one Bash call to another (`sudo -A -v && sudo -n true` succeeded; `sudo -n true` from a separate Bash call 9 s later failed, 2026-10-27).
 
 ## NOPASSWD rules skip askpass (verified 2026-10-27)
 
@@ -61,7 +60,7 @@ How `tests/e2e/` runs it, with no network:
 - Every message needs its own `id`: Claude Code merges replies that share one.
 - Session titles come from separate requests, which carry no `tools`.
 - The question dialog can ignore a key sent the moment it appears.
-- At 100 columns the password pane isn't seated: the band shows, and the pane that `1` opens has the keyboard.
+- At 100 columns the pane isn't seated by itself: the band shows, and the pane that Enter (or `1`) opens has the keyboard.
 
 ## A reply FIFO is open to the same user (verified 2026-10-30)
 
@@ -98,12 +97,12 @@ With `kernel.yama.ptrace_scope` at 1, a process can't read the memory of a proce
 ## Mod API (Claude Code 2.1.308 docs)
 
 - A hooks module may import only the plugin's own files, through `import` declarations. A module that uses `import()` doesn't load. It has no Node or DOM, and `claude-code` is types only at run time. So there are no npm packages: a shell tokenizer must be written or vendored as plugin files.
-- **A `!` command** (verified 2026-12-22, 2.1.355): it runs in the same shell wrapper as a Bash call, but raises no `tool.call` or `prompt.submit`. Its `session.append` (`<bash-input>`) comes once it has ended. Before it runs, `ui.render` on `PromptHint` has `isShellMode`, and Enter raises `ui.key` with `action: 'chat:submit'`. While it runs, a `$.ui.ask` dialog isn't drawn, and a pane is, with the keyboard.
+- **A `!` command** (verified 2026-12-22, 2.1.355): it runs in the same shell wrapper as a Bash call, but raises no `tool.call` or `prompt.submit`. Its `session.append` (`<bash-input>`) comes once it has ended. While it runs, a `$.ui.ask` dialog isn't drawn, and a pane is, with the keyboard. The first Esc there returns the keys to the prompt, and the second ends the command.
 - A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone. Since 2.1.355 the types list `Input` and `Select` there too, sent only to an app that says it draws them; a phone on Remote Control still draws no pane (user reports on anthropics/claude-code#103763 and #99217, to 2.1.353).
 - In the test kit, `$.ui.resolve(e)` on `surface: 'mobile'` still returns `Input` and `Select` (verified 2026-10-30, Claude Code 2.1.312), so test `e.surface === 'mobile'` rather than whether `Input` exists. Whether the real mobile surface does the same is **(unverified)**.
-- A `Text` line wider than the pane is clipped, not wrapped (seen live 2026-10-30). In the classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, also a fallback after a failed start) the inline pane wraps it, and rows past its height go off the top (seen 2026-12-22, `tests/e2e`).
+- **A long `Text` line in a pane** wraps, docked and inline (verified 2026-12-22, 2.1.355; on 2.1.312 it was clipped). Inline, the pane gets as many rows as the layout spares whatever `rows` asks for: 14 at 100×50 in the default renderer, and enough for 25 in the classic one (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, also a fallback after a failed start). A taller tree is scrolled to keep the focused element in view, so its top is hidden with nothing to say so; ↑ and ↓ scroll it.
 - `autoFocus` places the focus ring only when the pane takes the keyboard. When the next prompt replaces the tree in a pane that's already focused, the ring stays where it was, such as on Deny (seen live 2026-10-30).
 - **`$.ui.ask` from a mod reaches Remote Control** (verified 2026-10-30, Android): its dialog showed on the phone and was answered there, including free text under "Other". Neither the question nor the answer went into Claude's context or the session transcript. A doorman pane doesn't show on Remote Control. `$.ui.ask` can't be closed by the mod. The test's own `$` has no `ui.ask`; a register test answers the mod's call with a `tool.call` hook on `AskUserQuestion` returning `{ result: { questions, answers: { [question]: label } } }` (untested).
 - **A mod can't close its own `$.ui.ask` dialog** (2026-10-30, test kit).
@@ -121,9 +120,15 @@ With `kernel.yama.ptrace_scope` at 1, a process can't read the memory of a proce
 - `tool.check` input carries `approver`. When it's absent, nobody can be asked (a background subagent, `-p`). `agentId` is set inside a subagent or teammate loop.
 - `tool.call` can rewrite a Bash call's `command` with `next({ ...e, command })`. `tool`, `tool_use_id` and `agentId` are pinned.
 - `$.env.set` changes the environment of every Bash child started afterwards, and returns `{}` on success.
+- **Enter can open a pane at any width** (verified 2026-12-22, 2.1.355, 100 columns): `$.ui.open` from a `ui.key` hook on the prompt, before `next`, counts as the person's act, so the pane is placed and focused. After a `$.ui.ask` answer it doesn't, nor with `placement: 'full'`.
+  - Keys sent 20 ms or more after that Enter all reached the pane's field, in order. Sooner, they were lost (sent at once) or landed in Claude's prompt (10 ms).
+  - Two Enters read at once raise no `ui.key`, so nothing opens; the next one does.
+  - The test kit has no way to raise `ui.key`.
 - **Pane focus.** `$.ui.open({ focus: true })` is a request: the surface focuses the pane only while the prompt has the keys over an empty composer. In a live session the doorman pane opened unfocused when stray text sat in the composer, and keys went to Claude's composer until ctrl+x Tab. It opened focused when the composer was empty (both 2026-10-28). The band is focused the same way.
 - **Other plugins can see the password.** `$.process.run` raises a `process.run` event carrying `init.stdin`, and pane typing raises `ui.input` with its `value`. A hook in another installed plugin can read both (from the types).
 - **Test kit.** A test's own `$` has no `fs` or `process`. Hooks a test registers do answer the plugin's calls: `on('fs.read' | 'fs.list' | 'fs.stat' | 'process.run' | 'env.get' | 'env.set', …)` answering `{ value }`, and `process.spawn` as an async generator. `mock.env(on, …)` didn't answer `$.env.get` in a `session.start` test (unverified why); direct `env.get` and `env.set` hooks work.
+- **`context` on a `tool.call` answer reaches the model** (verified 2026-12-22, 2.1.355): the next request carries it in a reminder beside the result, as "tool.call hook additional context: …".
+- **sudo's message without a terminal** is `sudo: a terminal is required to read the password; …`, and on sudo-rs `sudo: A terminal is required to authenticate` (seen 2026-12-22).
 - `$.ui.ask` uses the engine's AskUserQuestion dialog. It rejects when dismissed and under `-p`.
 - **It also rejects a question over 2,000 UTF-16 units** (verified 2026-12-22, 2.1.355: 2,000 was asked, 2,002 wasn't). Only the error's text tells that ("InputValidationError: …") from Esc ("The user doesn't want to proceed with this tool use…").
 - **A Bash call in the background answers while its shell runs on** (verified 2026-12-22, 2.1.355). `next(e)` in `tool.call` resolves with `result.backgroundTaskId`, for `run_in_background` and for Ctrl+B midway (then also `backgroundedByUser`). The shell stays a child of `claude`, with the same `eval '…'` form.
