@@ -9,4 +9,6 @@ A Claude Code mod (a plugin with a hooks module) that lets Claude run `sudo` onl
 - Check each design decision and method against the Claude Code docs (the mod types file and `reference.md`), and mark anything not checked as **(unverified)**.
 - Nothing may require root or system changes to install. No macOS or Windows code paths.
 
-Keep docs current: record decisions, project rules, fixes and state changes in the doc that owns each (see docs/DOCS.md), in the same change as the code. Where the `project-docs` skill is available, load it once per session, before changing code here or recording any of these.
+Before changing a feature, read what the docs say it's for, how it should behave and what was tried. Build for that intent, and say so if the request conflicts with it.
+
+Keep docs current in the same change as the code, when something they say changes or is worth keeping. Condense a finished feature's working docs into its spec. Load the `project-docs` skill, where available, before editing docs, and tell agents you brief to do the same.
