@@ -23,10 +23,10 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 | Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch: right and wrong passwords, timeouts, last try, lock, background calls, `!` commands, long commands, symlinked plugin | `sh tests/e2e/run.sh` (123 checks) | 2026-12-22, 2.1.355 |
 | In a terminal with a real model, no password typed: approve, deny, deny reason, Esc, both timeouts, interrupt at the password pane, background, subagents with the option off and on, a subagent asking while the main session is idle, parallel calls, narrow terminal | by hand in tmux | 2026-12-22, 2.1.355 |
 | With the user's password, on the dev machine: typed, remembered, wrong then right, a thief on the reply FIFO, the canary reaching no file, Remote Control on Android | by hand | 2026-10-30, 2.1.312 |
-| Installing from a local folder | by hand | 2026-12-22 |
+| With the user's password on v1, on the dev machine: typed, remembered, two wrong ones stopped, then accepted; the keyring option (saved, and read by a new session) with gnome-keyring; approving from the phone | by hand | 2026-12-22, 2.1.355 |
+| Installing from a local folder and from the private GitHub repo | by hand | 2026-12-22 |
 
 **Still open:**
-- The keyring option against a real keyring. The user's password check on v1 passed on 2026-12-22: typed, remembered, two wrong ones stopped, then accepted with no failure left on record.
 - The desktop app and VS Code: sudo should be refused there (§ Gate in the spec); never tried.
 - Seen once on 2026-12-22 and not maintained:
   - Alpine: every password is refused, since busybox `find` has no `-lname` for the holder check (from the code; Claude Code wasn't run there).
