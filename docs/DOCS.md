@@ -12,82 +12,37 @@
 
 ## Current state
 
-Built: scaffold, classifier (a strict recognizer, D19), gate, Bash-call recorder, and the approval path through M2:
-- **M1:** listener, shim, askpass helper, broker.
-- **M2, done 2026-10-30:**
-  - approval in Claude Code's question dialog;
-  - a masked password pane, opened only when sudo asks (D26);
-  - remembering (D15);
-  - one retry, and the helper killing its sudo on failure (D29);
-  - the password channel's holder check (D30);
-  - the lockout check (`hooks/faillock.ts`);
-  - `userConfig`.
+v1 is built (2026-12-22, version 0.1.0): approval, the password pane, remembering, the lockout rules, the keyring option (D16), sudo for subagents (D5), background calls (D34) and packaging. An Opus security review's findings are fixed (D31 to D34).
 
-  Approve runs the real sudo, and D21 arms itself (D28).
+What the user asked of v1 (2026-12-22): "make sure its use is generilzable across at the very least across linux platforms running CC so other people can use it when released", with at most 3 distros tested. The GitHub repo is private for now. CI waits until it goes public, and so does work on the desktop app.
 
-M2 live checks passed (2026-10-30, Claude Code 2.1.312, a `--plugin-dir` session, the user typing the password):
-- **Approval dialog:**
-  - it took the keyboard;
-  - Approve ran sudo, and text under Other denied with "denied by user: <text>";
-  - on Android Remote Control it showed and was answered, its answer-by time matching the phone's clock.
-- **Password pane:**
-  - it took the cursor, and the field showed braille cells only;
-  - a typed password ran sudo;
-  - a remembered one needed only Approve;
-  - a wrong password brought the retry, with "2 wrong password(s) left";
-  - "press 1" opened it in a narrow terminal;
-  - the one-word guard held a message back.
-- **Timeouts and cancels:**
-  - an unanswered approval timed out to Claude, and a late answer only logged that the request had ended;
-  - an unanswered password pane closed, and sudo was killed (exit 137);
-  - a cancelled password prompt left no faillock row.
-- **NOPASSWD:** `systemctl start tailscaled` ran with no password.
-- **Permissions:** no permission prompt at session start.
-- **Thief:** a `cat` on the reply FIFO in another terminal was caught. The warning named its pid, the password wasn't sent, and the `cat` got only deny text.
-  - It also took the deny, which hung the Bash call until the helper's watchdog. The mod now kills the real sudo and the helper then, and the call ended at once on the rerun.
-  - The helper's watchdog subshell outlives that kill until its timer. It holds no stdio, so it's harmless.
-- **The canary** `doorman-canary-7Q`, typed as a wrong password, reached no file under `~/.claude/`, `/tmp/claude-1000/` or `$XDG_RUNTIME_DIR/doorman/`, apart from transcripts that quote it from these docs.
-- **faillock:** no unexpected rows. A success clears earlier failures (`pam_faillock.so authsucc`).
+**How it was checked:**
 
-- **Review fixes (user, 2026-10-30):** the run-held password, the late-answer notice and one-line commands in the question work live.
+| What | How | Last run |
+|:---|:---|:---|
+| Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch: right and wrong passwords, timeouts, last try, lock, background calls, long commands, symlinked plugin | `sh tests/e2e/run.sh` (117 checks) | 2026-12-22, 2.1.355 |
+| In a terminal with a real model, no password typed: approve, deny, deny reason, Esc, both timeouts, interrupt at the password pane, background, subagents with the option off and on, a subagent asking while the main session is idle, parallel calls, narrow terminal | by hand in tmux | 2026-12-22, 2.1.355 |
+| With the user's password, on the dev machine: typed, remembered, wrong then right, a thief on the reply FIFO, the canary reaching no file, Remote Control on Android | by hand | 2026-10-30, 2.1.312 |
+| Installing from a local folder | by hand | 2026-12-22 |
 
-- **Leftover dialog:** after a timeout, an approval dialog left up showed "This request has ended, so any answer does nothing: press Esc to close it." above the question.
-
-M1 live checks passed (2026-10-28, a `--plugin-dir` session driven by "term use", when Approve still answered with a note and ran no sudo):
-- `sudo -V` passes;
-- `sudo -S` is refused;
-- `sudo true` shows the pane with "Claude ran: sudo true";
-- Deny with a note reaches Claude;
-- Approve answers with the M1 note;
-- one deny covers `sudo true; sudo id`;
-- "Approving covers" lists both sudos;
-- the 90 s timeout fires;
-- below 110 columns the band opens the pane.
-
-Gate check in a live auto-mode session (2026-10-28): `echo sudo` and a git commit message containing sudo ran normally; `su --version` and `run0 --version` were denied with the redirect to sudo; `sudo --version` went to the auto-mode classifier, which allowed it.
-
-The design in [spec.md](./spec.md) is agreed (decisions in [decisions.md](./decisions.md)).
-
-Checks still to run against the real thing:
-- The last-try rules (D31) and forgetting a second wrong password: covered by tests only (2026-12-22).
-- A live session on Claude Code 2.1.355. The tests, the type check and `evalText` on a real Bash call's cmdline pass there (2026-12-22).
-- Matching a top shell to its Bash call works live for single calls (2026-10-28). Parallel Bash calls with sudo each got their own prompt, asked one at a time (2026-10-30). Not yet checked: whether each prompt showed the right "Claude ran". Identical commands in parallel are unmatched by design (D18).
-- How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
+**Still open:**
+- The user's own password check on v1, and the keyring option against a real keyring.
+- The desktop app and VS Code: sudo should be refused there (§ Gate in the spec); never tried.
+- Seen once on 2026-12-22 and not maintained:
+  - Alpine: every password is refused, since busybox `find` has no `-lname` for the holder check (from the code; Claude Code wasn't run there).
+  - Debian 13: worked, but a user's `PATH` lacks `/usr/sbin`, so `faillock` wasn't found. `lockNow` adds it since, not rerun there.
+  - openSUSE Tumbleweed: sudo asks for root's password by default, which the pane doesn't say, and `faillock.conf` is in `/usr/etc/security`, which doorman doesn't read. Claude Code wasn't run there.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
-- Remote Control (2026-10-30): `$.ui.ask` shows and can be answered there, and a doorman pane doesn't show.
-- **Open: the same-user password race (D30's residual).** A thief that opens `/proc/<helper>/fd/4` in the milliseconds after the holder check can still read the password. Plan: have the mod tell Claude, through its system prompt (`prompt.compose`), never to read doorman's FIFOs or `/proc` fds. That reverses D12 (no system-prompt note), so decide it with D12.
-- Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane. A `touch` of a hooks file didn't visibly reload the module (2026-10-28), so test it with a real content change.
+- A hot reload in the middle of a request. Request numbers restart then, so an old dialog could miss its "ended" line **(unverified)**.
+- "N more sudo request(s) wait": tests only. Live, the second request came after the dialog was drawn, and a dialog is never redrawn.
+- A way to close a leftover approval dialog: [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) was closed as stale on 2026-12-10, so it needs a new issue.
+- Whether to tell Claude, through the system prompt, never to read doorman's FIFOs. That reverses D12, and it wouldn't stop a program that means to (spec § Security model).
 
-Build order:
-1. Done: scaffold; classifier; gate and call recorder.
-2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
-3. Done: M2, live-checked 2026-10-30 (§ Current state).
-4. In progress: v1 ([plan-v1.md](./plan-v1.md)): the keyring (D16), sudo for subagents, any Linux, packaging.
+**Before going public:** set up CI, upload `assets/logo/social-preview.png`, and remove the dev machine's details from `docs/` (its sudoers entries, paths and installed tools). claude.ai's plugin directory refuses plugins with files in `bin/`.
 
-Later:
-- a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
+**Later:** a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
 
-For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` in a second terminal. The "term use" peer session can drive one, and it never types a password. The marketplace file for others is `.claude-plugin/marketplace.json`.
+For development, run `claude --plugin-dir <repo>` in a second terminal.
 
 ## Find by task
 
@@ -124,7 +79,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | Doc | What it is | Authoritative for |
 |:---|:---|:---|
 | [AGENTS.md](../AGENTS.md) | Auto-loaded entry file | Entry point, guardrails |
-| [DOCS.md](./DOCS.md) | This hub | Discoverability, current state, build order, open checks |
+| [DOCS.md](./DOCS.md) | This hub | Discoverability, current state, open checks |
 | [spec.md](./spec.md) | Behavior spec | Security model, classifier, gate, request protocol, verification, shim, approval, password, prompts, options |
 | [decisions.md](./decisions.md) | Decision record | Agreed and replaced decisions, rejected options |
 | [gotchas.md](./gotchas.md) | Verified facts | sudo/askpass behavior, machine facts, mod-API limits |

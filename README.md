@@ -115,7 +115,7 @@ In Claude Code, open `/plugin`, choose doorman under **Installed**, then **Confi
 | Save the password in the keyring (`rememberAcrossSessions`) | Saves a password sudo accepted in your desktop keyring, so later sessions only need Approve. **Claude can read it while the keyring is unlocked.** It is then held for the whole session, whatever the two rules above say | off |
 | Let subagents ask for sudo (`allowSubagents`) | Asks you about a subagent's or teammate's `sudo` instead of refusing it. The question shows its task and its stated reason, which doorman doesn't check | off |
 
-The keyring and subagent settings are covered by automated tests with stand-ins, not by the end-to-end runs on the three distros.
+Subagents were also tried in a real session. The keyring setting is covered only by automated tests with a stand-in for `secret-tool`.
 
 </details>
 
