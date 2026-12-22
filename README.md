@@ -5,9 +5,13 @@
   <img src="assets/logo/logo-wordmark.svg" alt="doorman" height="72">
 </picture>
 
+<br>
+
 </div>
 
 **Claude asks for sudo. You decide, command by command.**
+
+![doorman's question in Claude Code. Claude wants to run sudo apt install and sudo systemctl enable for nginx, and the choices are Deny, Approve, or typing a reason](assets/approve.png)
 
 [![Tested on Claude Code 2.1.355](https://img.shields.io/badge/Claude_Code-tested_on_2.1.355-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
