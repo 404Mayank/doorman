@@ -189,7 +189,7 @@ export const registerUi = (on: On, actions: Actions) => {
         </Text>
         {/* Cut short: the dialog showed the sudo whole, and inline a long line wraps and pushes the title off the top. */}
         <Text>$ {snippet(shellText(['sudo', ...prompt.argv]), 300)}</Text>
-        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>Claude ran: {snippet(prompt.command, 160)}</Text>}
+        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>{prompt.isTyped ? 'You' : 'Claude'} ran: {snippet(prompt.command, 160)}</Text>}
         {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, pid {prompt.sudoPid}</Text>}
         {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft === 1 ? 'Last try: a wrong password locks sudo.' : `${prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.`}</Text>}
         {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}

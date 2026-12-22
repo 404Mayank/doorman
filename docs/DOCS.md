@@ -20,17 +20,12 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 
 | What | How | Last run |
 |:---|:---|:---|
-| Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch: right and wrong passwords, timeouts, last try, lock, background calls, long commands, symlinked plugin | `sh tests/e2e/run.sh` (117 checks) | 2026-12-22, 2.1.355 |
+| Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch: right and wrong passwords, timeouts, last try, lock, background calls, `!` commands, long commands, symlinked plugin | `sh tests/e2e/run.sh` (123 checks) | 2026-12-22, 2.1.355 |
 | In a terminal with a real model, no password typed: approve, deny, deny reason, Esc, both timeouts, interrupt at the password pane, background, subagents with the option off and on, a subagent asking while the main session is idle, parallel calls, narrow terminal | by hand in tmux | 2026-12-22, 2.1.355 |
 | With the user's password, on the dev machine: typed, remembered, wrong then right, a thief on the reply FIFO, the canary reaching no file, Remote Control on Android | by hand | 2026-10-30, 2.1.312 |
 | Installing from a local folder | by hand | 2026-12-22 |
 
 **Still open:**
-- **Next: sudo typed by the user with `!`** (user, 2026-12-22, `! sudo -v`). It isn't fixed yet.
-  - Seen: the request is unmatched, and the approval dialog isn't drawn while the `!` command runs. Esc ends the command and then shows the dialog, but Approve does nothing, because the shim has gone.
-  - Probed on 2.1.355: a pane does open and take the keyboard while a `!` command runs. No `ui.*` hook saw the command; its `session.append` (`<bash-input>`) comes only once it has ended. Not yet looked at: which event, if any, tells a mod beforehand.
-  - Also to fix: drop a queued request once its requester has gone. An unmatched one has no run end, so its dialog looked alive.
-  - Also: after "wrong password twice", Claude refused to rerun the command and suggested `! sudo -v`. The note should say that running it again brings a fresh prompt.
 - The keyring option against a real keyring. The user's password check on v1 passed on 2026-12-22: typed, remembered, two wrong ones stopped, then accepted with no failure left on record.
 - The desktop app and VS Code: sudo should be refused there (§ Gate in the spec); never tried.
 - Seen once on 2026-12-22 and not maintained:

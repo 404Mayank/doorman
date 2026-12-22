@@ -7,6 +7,8 @@ export type PromptView = {
   argv: string[]
   /** The Bash command, when the request matched one. */
   command?: string
+  /** The person ran it, with `!`. */
+  isTyped?: boolean
   /** Every sudo the classifier listed in that command, each as its words after `sudo`. */
   sudos: string[][]
   expiresAt: number

@@ -98,6 +98,7 @@ Run with `claude --plugin-dir <repo>` in a second terminal session.
 ## Mod API (Claude Code 2.1.308 docs)
 
 - A hooks module may import only the plugin's own files, through `import` declarations. A module that uses `import()` doesn't load. It has no Node or DOM, and `claude-code` is types only at run time. So there are no npm packages: a shell tokenizer must be written or vendored as plugin files.
+- **A `!` command** (verified 2026-12-22, 2.1.355): it runs in the same shell wrapper as a Bash call, but raises no `tool.call` or `prompt.submit`. Its `session.append` (`<bash-input>`) comes once it has ended. Before it runs, `ui.render` on `PromptHint` has `isShellMode`, and Enter raises `ui.key` with `action: 'chat:submit'`. While it runs, a `$.ui.ask` dialog isn't drawn, and a pane is, with the keyboard.
 - A module imports its own files without the extension (`import { classify } from './classify'`). `claude plugin validate`, `tsc` and `claude plugin test` accept this (verified 2026-10-28, Claude Code 2.1.311).
 - Before the engine has laid `.claude-plugin/types/` (the mod hasn't loaded yet), type-check with a scratch tsconfig outside the repo that extends the repo's and includes `claude-code.d.ts` from the skill's types folder.
 - The `mobile` element table has no `Input`, only `Box`, `Text`, `Button`, `Svg`, `Link`, `Code` and `Markdown`. Nobody can type a password on the phone.

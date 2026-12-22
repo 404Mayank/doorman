@@ -7,8 +7,8 @@ import type { Lock } from './faillock'
 import { NO_PERSON_DENY, SUBAGENT_DENY } from './gate'
 import { planShim } from './shim-plan'
 
-/** `description` is the Bash call's own, as its model wrote it. */
-export type Run = { id: string; command: string; description?: string; agentId?: string; found: Found[] }
+/** `description` is the Bash call's own, as its model wrote it. `isTyped`: the person ran it, with `!`. */
+export type Run = { id: string; command: string; description?: string; agentId?: string; isTyped?: boolean; found: Found[] }
 
 /** Text for one requester's reply FIFO. `pid` is set on a password: it's written through that helper's fd once nothing else holds the FIFO. */
 export type Reply = { fifo: string; text: string; pid?: number }
@@ -82,8 +82,10 @@ const TIMED_OUT = 'doorman: approval timed out'
 const RUN_ENDED = 'doorman: the Bash command ended'
 const DISMISSED = "doorman: sudo was not approved: the question was dismissed, or couldn't be shown."
 const NOT_VERIFIED = 'doorman: this password request did not come from a sudo doorman approved.'
-const TWICE_WRONG = 'doorman: wrong password twice; doorman stopped sudo before a third try could lock the account.'
-const LAST_TRY = 'doorman: wrong password; doorman stopped sudo because one more could lock the account. Check with the user before running it again.'
+const TWICE_WRONG = 'doorman: wrong password twice; doorman stopped sudo before a third try could lock the account. If the user wants to try again, run the same command again: doorman asks them for the password afresh.'
+// Claude Code doesn't draw a question while a `!` command runs.
+const UNSEEN = "doorman: this sudo isn't in the command as you typed it, and doorman can't ask you about it while a ! command runs, so it was not run. Ask Claude to run the command, or use another terminal."
+const LAST_TRY = 'doorman: wrong password; doorman stopped sudo because one more could lock the account. If the user wants to try again, run the same command again: doorman warns them and asks for the password afresh.'
 const lockedNote = (until: number, now: number) =>
   until === Infinity
     ? 'doorman: your account is locked by pam_faillock until `faillock --reset` is run; sudo would reject even the right password.'
@@ -176,6 +178,12 @@ export const onApprove = (
   if (!broker.isInteractive) return [deny(fifo, NO_PERSON_DENY)]
   const from = run === undefined ? candidates : [run]
   if (from.length > 0 && from.every(one => one.agentId !== undefined) && !broker.allowSubagents) return [deny(fifo, SUBAGENT_DENY)]
+
+  // Typing the sudo was the approval.
+  if (run?.isTyped) {
+    if (!isListed(run, args)) return [deny(fifo, UNSEEN)]
+    if (!broker.verdicts.has(run.id)) broker.verdicts.set(run.id, { kind: 'approved' })
+  }
 
   const verdict = run === undefined ? undefined : broker.verdicts.get(run.id)
   if (verdict?.kind === 'denied') return [deny(fifo, verdict.note)]
@@ -309,7 +317,7 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
   return replies
 }
 
-/** The process `pid` has gone; `lock` is pam_faillock's state since. A Bash call can end while its sudo runs on, and an unmatched request has no run end. */
+/** The process `pid` has gone, and with it any request it made; `lock` is pam_faillock's state since. A Bash call can end while its sudo runs on, and an unmatched request has no run end. */
 export const onGone = (broker: Broker, pid: number, lock?: Lock) => {
   // The one way a password counts as accepted: its sudo ended without asking again. With
   // `passwd_tries=1`, or a sudo killed before PAM answered, a wrong one ends so too, but where
@@ -325,6 +333,7 @@ export const onGone = (broker: Broker, pid: number, lock?: Lock) => {
       if (!held.isSaved) broker.keyring.push({ save: sent.password })
     }
   }
+  broker.queue = broker.queue.filter(one => one.pid !== pid)
   broker.plans.delete(pid)
   broker.sent.delete(pid)
 }

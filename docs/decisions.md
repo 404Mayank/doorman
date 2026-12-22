@@ -40,6 +40,7 @@
 | D32 | **While a failure is on record, a held password that no sudo has accepted yet is asked for, not sent** ([spec.md § Password](./spec.md#password)). | Security review, 2026-12-22: with parallel sudos or `passwd_tries=1`, a mistyped password could be sent again before anything showed it was wrong, each time a strike. |
 | D33 | **A sudo too long to show whole is denied without asking, and only the "Claude ran" line may be cut.** The denial covers that request, not its run. NOT showing part of the command: the user would approve what they can't see. | Security review, 2026-12-22: the engine refuses a question over 2,000 characters, which reached Claude as "denied by user". |
 | D34 | **A background Bash call's record lasts until its top shell has gone** ([spec.md § Call recorder](./spec.md#call-recorder-toolcall-bash)). | Security review, 2026-12-22: the record went when the call answered, so its sudo was unmatched and a subagent's escaped the deny. |
+| D35 | **A sudo the person typed after `!` needs no approval.** Only one listed in the typed line: a script's sudo is refused, since the person didn't see it there and no question can be shown. It counts as typed only by the Enter key pressed in shell mode, which Claude can't produce. | Agent's proposal, 2026-12-22, after the user ran `! sudo -v`: the question waited unseen until Esc ended the command. |
 
 ## Options considered
 

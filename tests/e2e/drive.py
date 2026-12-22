@@ -503,10 +503,51 @@ def expect_failures(count):
         raise Failed(f"faillock lists {failures()} failures, not {count}")
 
 
+def typed(command):
+    """Runs a `!` command, as the person would."""
+    see("for shortcuts")
+    keys("!")
+    see("for shell mode")
+    type_text(command)
+    see(command)
+    keys("Enter")
+
+
+def shell_command():
+    """The person's own `! sudo` skips the question; one inside a script they run is refused, not left waiting."""
+    script = HOME / "work/hidden.sh"
+    script.write_text("sudo id\n")
+    start()
+    typed("sudo id")
+    password(PASSWORD)
+    see("uid=0")
+    typed("sh hidden.sh")
+    see("isn't in the command as you typed it")
+    if "Run as root?" in screen():
+        raise Failed("a question was asked")
+    # Claude's own sudo is asked about as ever, the same command included.
+    ask("sudo id")
+    question()
+    deny()
+
+
+def shell_command_interrupted():
+    """Esc ends a `!` command at its password prompt, and its request with it."""
+    use_faillock()
+    start()
+    typed("sudo id")
+    see("sudo needs your password")
+    keys("C-x", "Tab")
+    keys("Escape")
+    wait(lambda: "sudo needs your password" not in screen(), "the pane closing")
+    if failures():
+        raise Failed("it cost a strike")
+
+
 SCENARIOS = [
     approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_at_password, password_timeout, approval_timeout,
     nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal,
-    background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
+    shell_command, shell_command_interrupted, background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
     last_try, locked_account, timeouts_cost_no_strike, interrupted, session_closed,
 ]  # fmt: skip
 

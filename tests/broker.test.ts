@@ -640,3 +640,36 @@ describe('security review fixes (2026-12-22)', () => {
     expect(onApprove(broker, { pid: 11, fifo: 'r.11', args: ['/etc/hosts'], run: mixed, now: 5, timeoutMs: T })).toEqual([])
   })
 })
+
+describe('a ! command the person typed', () => {
+  const typed = (command: string): Run => ({ ...run(command), isTyped: true })
+  const ask = (broker: ReturnType<typeof createBroker>, lock?: Parameters<typeof onPassword>[1]['lock']) =>
+    onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 2, timeoutMs: T, lock })
+  test('a sudo in it runs unasked, and only its password is asked for', () => {
+    const { broker, replies } = approve(undefined, { run: typed('sudo true') })
+    expect(replies).toEqual([{ fifo: 'r.10', text: 'exec' }])
+    expect(ask(broker)).toEqual([])
+    expect(head(broker)).toMatchObject({ kind: 'password', run: { isTyped: true } })
+  })
+  test('one it does not show, such as in a script, is refused with the reason', () => {
+    for (const command of ['./install.sh', 'sudo $CMD', 'sudo id']) {
+      const { broker, replies } = approve(undefined, { run: typed(command) })
+      expect(replies[0]?.text).toContain("isn't in the command as you typed it")
+      expect(head(broker)).toBeUndefined()
+    }
+  })
+  test("the same command from Claude, or from either, is still asked", () => {
+    expect(approve().replies).toEqual([])
+    expect(approve(undefined, { run: undefined, candidates: [typed('sudo true'), run('sudo true')] }).replies).toEqual([])
+  })
+})
+
+test('a request whose process has gone is dropped, and the next one is asked', () => {
+  const { broker } = approve(undefined, { run: undefined })
+  onApprove(broker, { pid: 11, fifo: 'r.11', args: ['id'], run: run('sudo id'), now: 1, timeoutMs: T })
+  const id = head(broker)?.id ?? -1
+  onGone(broker, 10)
+  onTick(broker, 5)
+  expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 5 + T })
+  expect(onAnswer(broker, id, { approve: true }, 6)).toEqual([])
+})

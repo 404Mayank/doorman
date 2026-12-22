@@ -59,6 +59,8 @@ let savedLookup: Promise<void> | undefined
 let utcOffsetMs = 0
 // A verified shim request from a matched sudo-only run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
+// Whether Claude Code's prompt is in shell mode, where Enter runs a `!` command.
+let isShellMode = false
 // The password prompt the pane shows, and the approve prompt last put to the dialog.
 let shownPromptId: number | undefined
 let askedPromptId: number | undefined
@@ -191,6 +193,7 @@ const syncUi = async () => {
           kind: prompt.kind,
           argv: prompt.argv,
           command: (prompt.run ?? prompt.candidates?.[0])?.command,
+          isTyped: prompt.run?.isTyped,
           sudos: (prompt.run?.found ?? []).filter(one => one.kind === 'sudo').map(one => one.words.slice(1)),
           expiresAt: prompt.expiresAt,
           isRetry: prompt.isRetry,
@@ -261,10 +264,10 @@ const cmdlineOf = async (pid: number) => {
   }
 }
 
-// Drops what's held for each sudo whose process has gone (onGone).
+// Drops what's held for each sudo, and each request, whose process has gone (onGone).
 const dropGone = async () => {
   if (io === undefined) return
-  for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys()])) {
+  for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys(), ...broker.queue.map(one => one.pid)])) {
     if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
   }
 }
@@ -470,6 +473,21 @@ export const register: Register = (on, options) => {
     })
     return started
   })
+
+  // A `!` command raises no tool.call and shows in no event before it ends, but its Enter does.
+  // It's recorded as a background call: nothing tells when it ends but its shell.
+  on('ui.render', { component: 'PromptHint' }, ($, e, next) => {
+    isShellMode = e.props.isShellMode === true
+    return next(e)
+  })
+  on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
+    if (isShellMode && e.action === 'chat:submit') {
+      const command = (await $.prompt.read()).text.trim()
+      await endBackgroundOf(command)
+      running.set(`typed:${await $.clock.now()}`, { command, isTyped: true, isBackground: true, found: classify(command).found })
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // A password typed while doorman's prompt lacked the keyboard lands in Claude's input box.
   // While a password is wanted, a one-word prompt from the composer is held back once;
