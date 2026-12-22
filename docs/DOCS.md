@@ -106,7 +106,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | Change the lockout check | spec.md § Password, gotchas.md § pam_faillock | `hooks/faillock.ts`, `tests/faillock.test.ts` |
 | Change the approval dialog, the password pane or the band | spec.md § Prompts | `hooks/pane.tsx` (`approveQuestion`, `askOptions`), `askApproval` in `hooks/register.ts`, `types/index.d.ts` |
 | Add or wire a hook | spec.md § Pieces | `hooks/register.ts` |
-| Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `npx -y -p typescript tsc -p .`, which needs `.claude-plugin/types/`, laid once the mod has loaded (before that, a scratch tsconfig) |
+| Run the checks | gotchas.md § Mod API | from the repo root: `claude plugin validate .`, `claude plugin test .`, `sh tests/shell/run.sh` (no real sudo runs); `sh tests/e2e/run.sh` (real Claude Code, sudo and PAM in containers, needs Docker); `npx -y -p typescript tsc -p .`, which needs `.claude-plugin/types/`, laid once the mod has loaded (before that, a scratch tsconfig) |
 
 ## Key code
 

@@ -173,7 +173,8 @@ const send = async (replies: readonly Reply[]) => {
 const lockNow = async (now: number): Promise<Lock | undefined> => {
   if (io === undefined || account === undefined) return undefined
   const { user, conf } = account
-  const argv = ['faillock', ...(conf.dir === undefined ? [] : ['--dir', conf.dir]), '--user', user]
+  // Debian leaves /usr/sbin, where faillock is, out of a user's PATH.
+  const argv = ['sh', '-c', 'PATH=$PATH:/usr/sbin exec faillock "$@"', 'faillock', ...(conf.dir === undefined ? [] : ['--dir', conf.dir]), '--user', user]
   const result = await io.run(argv, { env: { TZ: 'UTC0' }, timeoutMs: 2000 }).catch(() => undefined)
   return result?.exitCode === 0 ? lockState(parseFaillock(result.stdout), conf, now) : undefined
 }
@@ -313,10 +314,12 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     isInteractive = e.isInteractive
     const root = $.plugin.root
-    const runtime = await $.env.get('XDG_RUNTIME_DIR')
+    // No runtime directory of the user's own (a container, some ssh logins, WSL): a private one in /tmp.
+    const findRuntime = '[ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX'
+    const runtime = (await $.process.run(['sh', '-c', findRuntime])).stdout.trim()
     const claudePid = Number((await $.process.run(['sh', '-c', 'echo $PPID'])).stdout.trim())
-    if (runtime === undefined || !Number.isInteger(claudePid)) {
-      $.ui.log("XDG_RUNTIME_DIR isn't set, so doorman can't start; sudo works as it would without it.")
+    if (runtime === '' || !Number.isInteger(claudePid)) {
+      $.ui.log("doorman can't start: it found no private directory for its requests; sudo works as it would without it.")
       return started
     }
     const dir = `${runtime}/doorman/${claudePid}`

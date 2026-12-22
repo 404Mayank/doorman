@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
+import type { AgentInfo } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
 import { NO_PERSON_DENY, SUBAGENT_DENY } from '../hooks/gate'
@@ -71,10 +72,10 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   // The engine's own drawing of the question dialog.
   on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 0 }))
   on('process.run', (_, e) => {
-    if (e.argv[0] === 'sh') return ran('100\n')
+    if (e.argv[0] === 'sh' && e.argv[3] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
+    if (e.argv[0] === 'sh') return ran(e.argv[2]?.includes('PPID') ? '100\n' : '/run/user/1000\n')
     if (e.argv[0] === 'id') return ran('zyrus\n')
     if (e.argv[0] === 'date') return ran('+0530\n')
-    if (e.argv[0] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'rm') return ran('')
     if (e.argv[0] === 'kill') {
       ;(world.killed ??= []).push(Number(e.argv[2]))
@@ -514,7 +515,7 @@ const subagentCall = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>
   const started = new Promise<void>(resolve => void (start = resolve))
   const replied = new Promise<void>(resolve => void (finish = resolve))
   stubOne(on, 'approve 10 r.10.5', shim, world, started, () => finish())
-  on('agent.list', () => ({ value: [{ id: 'a1', type: 'general-purpose', description: 'Build the project', status: 'running', kind: 'local_agent', taskStatus: 'running' }] }))
+  on('agent.list', () => ({ value: [{ id: 'a1', type: 'general-purpose', description: 'Build the project', status: 'running', kind: 'local_agent', taskStatus: 'running' } as AgentInfo] }))
   on('tool.call', { tool: 'Bash' }, async () => {
     start()
     await replied
