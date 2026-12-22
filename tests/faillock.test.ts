@@ -40,8 +40,8 @@ describe('lock state', () => {
   const now = at('2026-10-30 03:00:00')
   const minutesAgo = (minutes: number) => now - minutes * 60_000
   test('failures inside the interval use up tries', () => {
-    expect(lockState([], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 3 })
-    expect(lockState([minutesAgo(1), minutesAgo(20)], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 2 })
+    expect(lockState([], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 3, used: 0 })
+    expect(lockState([minutesAgo(1), minutesAgo(20)], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 2, used: 1 })
   })
   test('deny failures lock until the last one plus the unlock time', () => {
     expect(lockState([minutesAgo(3), minutesAgo(2), minutesAgo(1)], DEFAULT_CONF, now)).toEqual({ kind: 'locked', until: minutesAgo(1) + 600_000 })
@@ -51,7 +51,7 @@ describe('lock state', () => {
     expect(lockState([minutesAgo(15.5), minutesAgo(9.5), minutesAgo(8.5)], DEFAULT_CONF, now)).toEqual({ kind: 'locked', until: minutesAgo(8.5) + 600_000 })
   })
   test('past the unlock time the old failures no longer count', () => {
-    expect(lockState([minutesAgo(14), minutesAgo(13), minutesAgo(12)], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 3 })
+    expect(lockState([minutesAgo(14), minutesAgo(13), minutesAgo(12)], DEFAULT_CONF, now)).toEqual({ kind: 'open', left: 3, used: 0 })
   })
   test('unlock_time 0 locks until a reset', () => {
     const conf = { ...DEFAULT_CONF, unlockMs: 0 }

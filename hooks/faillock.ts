@@ -3,11 +3,14 @@
 
 export type FaillockConf = { deny: number; failIntervalMs: number; unlockMs: number; dir?: string }
 
-/** `until` is Infinity while only `faillock --reset` unlocks. `left` is absent when nothing locks. */
-export type Lock = { kind: 'locked'; until: number } | { kind: 'open'; left?: number }
+/** `until` is Infinity while only `faillock --reset` unlocks. `left` and `used` (the failures that count now) are absent when nothing locks. */
+export type Lock = { kind: 'locked'; until: number } | { kind: 'open'; left?: number; used?: number }
 
 /** One more wrong password locks the account. */
 export const isLastTry = (lock: Lock | undefined) => lock?.kind === 'open' && lock.left === 1
+
+/** pam_faillock holds a failure that counts now. */
+export const hasFailure = (lock: Lock | undefined) => lock?.kind === 'locked' || (lock?.used ?? 0) > 0
 
 // pam_faillock's documented defaults (faillock.conf(5)).
 const DEFAULTS: Record<string, number> = { deny: 3, fail_interval: 900, unlock_time: 600 }
@@ -48,8 +51,9 @@ export const lockState = (failures: readonly number[], conf: FaillockConf, now: 
   const counted = failures.filter(time => latest - time < conf.failIntervalMs).length
   if (counted >= conf.deny) {
     const until = conf.unlockMs === 0 ? Infinity : latest + conf.unlockMs
-    return now <= until ? { kind: 'locked', until } : { kind: 'open', left: conf.deny }
+    return now <= until ? { kind: 'locked', until } : { kind: 'open', left: conf.deny, used: 0 }
   }
   // A failure now would be the latest, so older rows count from now.
-  return { kind: 'open', left: conf.deny - failures.filter(time => now - time < conf.failIntervalMs).length }
+  const used = failures.filter(time => now - time < conf.failIntervalMs).length
+  return { kind: 'open', left: conf.deny - used, used }
 }

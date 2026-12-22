@@ -16,7 +16,7 @@ const typedState = atom({ plugin: 'doorman', key: 'typed' } as const, 0)
 
 export type Actions = {
   approve: (promptId: number, password?: string) => Promise<void>
-  deny: (promptId: number, note: string) => Promise<void>
+  deny: (promptId: number) => Promise<void>
   forget: () => Promise<void>
 }
 
@@ -66,21 +66,34 @@ const nounOf = (agent: Subagent) => (agent.isTeammate ? 'teammate' : 'subagent')
 const nameOf = (agent: Subagent) =>
   agent.type === undefined ? `a ${nounOf(agent)} that is no longer listed` : `a ${nounOf(agent)} (${snippet(agent.type, 40)}), task: ${snippet(agent.task ?? '', 80)}`
 
+// The engine refuses a question over 2,000 UTF-16 units (docs/gotchas.md § Mod API).
+export const MAX_QUESTION = 1900
+// Enough for `… N more characters`.
+const CLIP_NOTE = 40
+const MAX_CALLERS = 3
+
 /**
  * The approval question for Claude Code's dialog: short lines, since it's read on a phone too.
  * `callers`: who ran each Bash call it may come from, undefined for the main loop.
+ * Only the Bash command is ever cut to fit MAX_QUESTION. Longer still, it can't be asked: what
+ * the user approves (the `$` and Covers lines) is never shown in part.
  */
-export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, callers: readonly (Subagent | undefined)[] = []) => {
+export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, callers: readonly (Subagent | undefined)[] = [], allowsSubagents = false) => {
   const agent = callers.length === 1 ? callers[0] : undefined
   const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
   const command = prompt.command === undefined ? undefined : oneLine(prompt.command)
-  return [
+  const text = (ran: string | undefined) => [
     sudo,
     callers.length > 1 ? `${callers.length} identical commands are running, and this is from one of them. Approving covers only this one.` : undefined,
-    ...(callers.length > 1 ? callers.map(one => `Maybe from ${one === undefined ? 'the main session' : nameOf(one)}`) : []),
+    ...(callers.length > 1 ? callers.slice(0, MAX_CALLERS).map(one => `Maybe from ${one === undefined ? 'the main session' : nameOf(one)}`) : []),
+    callers.length > MAX_CALLERS ? `… or from ${callers.length - MAX_CALLERS} more` : undefined,
     agent === undefined ? undefined : `From ${nameOf(agent)}`,
     agent === undefined ? undefined : agent.reason ? `Its reason, in its own words, not checked by doorman: ${snippet(agent.reason, 160)}` : 'It gave no reason.',
-    command === undefined ? 'Not matched to a Bash command Claude ran: approve only if you expected it.' : command === sudo.slice(2) ? undefined : `${agent === undefined ? 'Claude' : `The ${nounOf(agent)}`} ran: ${command}`,
+    ran === undefined
+      ? `Not matched to a Bash command Claude ran${allowsSubagents ? '' : ', so it may come from a subagent'}: approve only if you expected it.`
+      : ran === sudo.slice(2)
+        ? undefined
+        : `${agent === undefined ? 'Claude' : `The ${nounOf(agent)}`} ran: ${ran}`,
     prompt.sudos.length > 1 ? `Covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
     prompt.lockedUntil === undefined
       ? undefined
@@ -93,6 +106,12 @@ export const approveQuestion = (prompt: PromptView, now: number, offsetMs: numbe
   ]
     .filter(line => line !== undefined)
     .join('\n')
+
+  const question = text(command)
+  if (command === undefined || command === sudo.slice(2) || question.length <= MAX_QUESTION) return question
+  // Never half of a surrogate pair.
+  const shown = command.slice(0, Math.max(0, command.length - (question.length - MAX_QUESTION) - CLIP_NOTE)).replace(/[\ud800-\udbff]$/, '')
+  return text(`${shown}… ${command.length - shown.length} more characters`)
 }
 
 // InputProps has no mask, so the field is drawn masked and the real text rebuilt from
@@ -135,9 +154,9 @@ export const registerUi = (on: On, actions: Actions) => {
     forgetTyped()
     return actions.approve(prompt.id, password)
   }
-  const deny = (promptId: number, note: string) => {
+  const deny = (promptId: number) => {
     forgetTyped()
-    return actions.deny(promptId, note)
+    return actions.deny(promptId)
   }
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -168,8 +187,9 @@ export const registerUi = (on: On, actions: Actions) => {
           {prompt.isRetry ? 'Wrong password: one more try' : 'sudo needs your password'} · {secondsLeft(prompt, now)}s
           {prompt.waiting > 0 ? ` · ${prompt.waiting} more queued` : ''}
         </Text>
-        <Text>$ {shellText(['sudo', ...prompt.argv])}</Text>
-        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>Claude ran: {oneLine(prompt.command)}</Text>}
+        {/* Cut short: the dialog showed the sudo whole, and inline a long line wraps and pushes the title off the top. */}
+        <Text>$ {snippet(shellText(['sudo', ...prompt.argv]), 300)}</Text>
+        {prompt.command !== undefined && prompt.command !== shellText(['sudo', ...prompt.argv]) && <Text dimColor>Claude ran: {snippet(prompt.command, 160)}</Text>}
         {prompt.sudoPid !== undefined && <Text dimColor>Asked by: the real sudo, pid {prompt.sudoPid}</Text>}
         {prompt.triesLeft !== undefined && <Text bold>{prompt.triesLeft === 1 ? 'Last try: a wrong password locks sudo.' : `${prompt.triesLeft} wrong password(s) left before pam_faillock locks sudo.`}</Text>}
         {prompt.isPasswordHeld && <Text>Your password is remembered: Approve runs it.</Text>}
@@ -193,7 +213,7 @@ export const registerUi = (on: On, actions: Actions) => {
         <Box>
           {canApprove && <Button key="approve" variant="primary" label="Approve" onPress={() => void approve(prompt)} />}
           {canApprove && <Text> </Text>}
-          <Button key="deny" label="Deny" onPress={() => void deny(prompt.id, '')} />
+          <Button key="deny" label="Deny" onPress={() => void deny(prompt.id)} />
           {prompt.isPasswordHeld && <Text> </Text>}
           {prompt.isPasswordHeld && <Button key="forget" label="Forget password" onPress={() => void actions.forget()} />}
         </Box>

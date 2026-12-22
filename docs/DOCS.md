@@ -114,7 +114,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | `parseSudoArgs` | `hooks/sudo-options.ts` | sudo's option parser, shared by the classifier and the shim plan |
 | `topShell`, `isRealSudo` | `hooks/procs.ts` | `/proc` readers over an injected `read` |
 | `evalText`, `matchRuns` | `hooks/runs.ts` | Bash call matching from the top shell's cmdline |
-| broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`, `onGone`, `onForget`, `isHeld`) | `hooks/broker.ts` | The approval state machine, and the remembered password |
+| broker (`onApprove`, `onAnswer`, `onPassword`, `onTick`, `onRunEnd`, `onGone`, `onForget`, `onUnaskable`, `heldPassword`) | `hooks/broker.ts` | The approval state machine, and the remembered password |
 | `parseFaillockConf`, `parseFaillock`, `lockState` | `hooks/faillock.ts` | pam_faillock's lock state from its config and `faillock --user` output |
 | `registerUi`, `approveQuestion` | `hooks/pane.tsx` | The password pane and the band; the approval question's text |
 | shim, helper, listener, reply, holder scan | `bin/sudo`, `bin/doorman-askpass`, `bin/doorman-listen`, `bin/doorman-reply`, `bin/doorman-holders`, `bin/doorman-lib.sh` | POSIX sh relays |

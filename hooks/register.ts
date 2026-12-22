@@ -1,18 +1,18 @@
 import { atom, update } from 'claude-code'
 import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
-import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUndelivered } from './broker'
+import { createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
-import { isLastTry, lockState, parseFaillock, parseFaillockConf } from './faillock'
+import { hasFailure, isLastTry, lockState, parseFaillock, parseFaillockConf } from './faillock'
 import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
 import { clearArgv, lookupArgv, probeArgv, readLookup, storeArgv } from './keyring'
-import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
+import { APPROVE, DENY, MAX_QUESTION, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
 import type { Subagent } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
-import { matchRuns } from './runs'
+import { evalText, matchRuns } from './runs'
 import { planShim } from './shim-plan'
 import type { PromptView } from '../types'
 
@@ -39,8 +39,10 @@ type Io = {
   warn: (text: string) => void
 }
 
-// Running Bash calls, for matching a sudo request to the command it came from.
-const running = new Map<string, Omit<Run, 'id'>>()
+// Running Bash calls, for matching a sudo request to the command it came from. `topPid`: its
+// top shell, once a request matched it. A background call's stays until that shell has gone.
+type Call = Omit<Run, 'id'> & { topPid?: number; isBackground?: boolean }
+const running = new Map<string, Call>()
 // Both set from the plugin's options in register (userConfig in .claude-plugin/plugin.json).
 let broker = createBroker()
 let timeoutMs = 90_000
@@ -55,11 +57,13 @@ let keyringWork: Promise<void> = Promise.resolve()
 let savedLookup: Promise<void> | undefined
 // The local clock's offset from UTC, for the time the approval question gives (`date +%z`).
 let utcOffsetMs = 0
-// A verified shim request from a matched run proves a bare `sudo` reaches the shim.
+// A verified shim request from a matched sudo-only run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
 // The password prompt the pane shows, and the approve prompt last put to the dialog.
 let shownPromptId: number | undefined
 let askedPromptId: number | undefined
+// The last one-word prompt held back, for the password prompt then up. It may be the password.
+let heldBack: { text: string; at: number } | undefined
 
 // Before a password goes out: removes the FIFO's path, so nothing new can open it by
 // name, then names any process but the helper and its watchdog that already holds it.
@@ -108,11 +112,7 @@ const loadSaved = () =>
 
 const save = async (password: string) => {
   if (account === undefined || io === undefined) return
-  const { user, conf } = account
-  // With `passwd_tries=1`, or a sudo killed before PAM answered, a wrong password ends sudo
-  // without a second ask. Where that could lock the account, pam_faillock has recorded it.
-  const lock = await lockNow(await io.now())
-  if (lock?.kind === 'locked' || (lock?.left !== undefined && lock.left < conf.deny)) return
+  const { user } = account
   const saved = readLookup(await secretTool(lookupArgv(user)))
   if (saved.kind === 'unavailable') return
   if (saved.kind === 'found' && saved.password === password) return onStored(broker, password)
@@ -195,15 +195,18 @@ const syncUi = async () => {
           expiresAt: prompt.expiresAt,
           isRetry: prompt.isRetry,
           waiting: broker.queue.length - 1,
-          isPasswordHeld: isHeld(broker, now) && !isLastTry(lock),
+          isPasswordHeld: heldPassword(broker, now, lock) !== undefined,
           sudoPid: prompt.sudoPid,
           // $.state holds JSON, which has no Infinity.
           lockedUntil: lock?.kind !== 'locked' ? undefined : lock.until === Infinity ? 'reset' : lock.until,
-          triesLeft: lock?.kind === 'open' && lock.left !== undefined && (isLastTry(lock) || lock.left < (account?.conf.deny ?? 0)) ? lock.left : undefined,
+          triesLeft: lock?.kind === 'open' && (isLastTry(lock) || hasFailure(lock)) ? lock.left : undefined,
         }
   await io.setView(view, now)
   const passwordId = prompt?.kind === 'password' ? prompt.id : undefined
-  if (passwordId !== shownPromptId) forgetTyped(passwordId)
+  if (passwordId !== shownPromptId) {
+    forgetTyped(passwordId)
+    heldBack = undefined
+  }
   if (passwordId === undefined) {
     if (shownPromptId !== undefined) await io.close()
     shownPromptId = undefined
@@ -231,13 +234,19 @@ const subagentsOf = async (runs: readonly Run[]): Promise<(Subagent | undefined)
 // Approval is Claude Code's own question dialog: it takes the keyboard by itself and
 // reaches Remote Control (docs/gotchas.md § Mod API). The mod can't close it, so an
 // answer after the request ended does nothing. Other's text is the deny note; a dismissal denies.
+// It rejects for a dismissal and for a dialog that couldn't be shown, told apart only by its message.
 const askApproval = async (view: PromptView, runs: readonly Run[], now: number) => {
   if (io === undefined) return
-  const question = approveQuestion(view, now, utcOffsetMs, await subagentsOf(runs))
-  const answer = await io.ask(question, askOptions(view)).catch(() => DENY)
+  const question = approveQuestion(view, now, utcOffsetMs, await subagentsOf(runs), broker.allowSubagents)
+  if (question.length > MAX_QUESTION) {
+    const note = `doorman: this sudo command is too long to show the user for approval (the question would take ${question.length} characters, and ${MAX_QUESTION} fit), so it was not run. Write long content to a file first, then use that file in a short sudo command.`
+    await send(onUnaskable(broker, view.id, note, await io.now()))
+    return syncUi()
+  }
+  const answer = await io.ask(question, askOptions(view)).catch(() => undefined)
   if (answer === RETYPE) onForget(broker)
   const isApproved = answer === APPROVE || answer === RETYPE
-  const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : { deny: answer === DENY ? '' : answer }, await io.now())
+  const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : answer === undefined ? { dismissed: true } : { deny: answer === DENY ? '' : answer }, await io.now())
   // Never echo the answer: Other's text could be a mistyped password, and notices are kept in the transcript.
   if (replies.length === 0) io.warn('that sudo request had already ended, so your answer did nothing.')
   await send(replies)
@@ -250,6 +259,42 @@ const cmdlineOf = async (pid: number) => {
   } catch {
     return undefined
   }
+}
+
+// Drops what's held for each sudo whose process has gone (onGone).
+const dropGone = async () => {
+  if (io === undefined) return
+  for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys()])) {
+    if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
+  }
+}
+
+const endCall = async (id: string, now: number) => {
+  running.delete(id)
+  const replies = onRunEnd(broker, id, now)
+  if (replies.length === 0) return
+  await send(replies)
+  await syncUi()
+}
+
+const askedInBackground = () => [...running].filter(([, call]) => call.isBackground && call.topPid !== undefined)
+
+// Ends the background calls whose top shell has gone. Only one that asked for sudo has anything to drop.
+const endBackground = async () => {
+  for (const [id, { topPid = 0 }] of askedInBackground()) {
+    if (io !== undefined && (await parentOf(topPid, io.read)) !== context?.claudePid) await endCall(id, await io.now())
+  }
+}
+
+// Before `command` runs again: ends its background calls when no child of Claude Code runs it any
+// more, or the new call's sudo could be from either.
+const endBackgroundOf = async (command: string) => {
+  const ids = [...running].filter(([, call]) => call.isBackground && call.command === command).map(([id]) => id)
+  if (ids.length === 0 || io === undefined || context === undefined) return
+  const listed = await io.run(['sh', '-c', 'grep -lsx "PPid:[[:space:]]*$1" /proc/[0-9]*/status', 'children', String(context.claudePid)], { timeoutMs: 2000 }).catch(() => undefined)
+  if (listed === undefined) return
+  for (const [, pid] of listed.stdout.matchAll(/^\/proc\/(\d+)\//gm)) if (evalText((await cmdlineOf(Number(pid))) ?? []) === command) return
+  for (const id of ids) await endCall(id, await io.now())
 }
 
 const handleRequest = async (line: string) => {
@@ -278,10 +323,19 @@ const handleRequest = async (line: string) => {
     const top = await topShell(pid, claudePid, read)
     const topCmdline = top === undefined ? undefined : await cmdlineOf(top)
     const calls: Run[] = [...running].map(([id, call]) => ({ id, ...call }))
-    const candidates = topCmdline === undefined ? [] : matchRuns(topCmdline, calls)
+    const matched = topCmdline === undefined ? [] : matchRuns(topCmdline, calls)
+    // Of identical calls, one known by its shell is told apart from the others.
+    const known = matched.filter(one => running.get(one.id)?.topPid === top)
+    const candidates = known.length > 0 ? known : matched.filter(one => running.get(one.id)?.topPid === undefined)
     const run = candidates.length === 1 ? candidates[0] : undefined
-    if (run !== undefined) hasSeenShim = true
-    await send(onApprove(broker, { pid, fifo, args: cmdline.slice(at + 1), run, candidates, now, timeoutMs, lock: await lockNow(now) }))
+    const args = cmdline.slice(at + 1)
+    if (run !== undefined) {
+      const call = running.get(run.id)
+      if (call !== undefined) call.topPid = top
+      // Not `env sudo`, say: it skips an alias or function that a bare `sudo` would run.
+      if (classify(run.command).isSudoOnly && isListed(run, args)) hasSeenShim = true
+    }
+    await send(onApprove(broker, { pid, fifo, args, run, candidates, now, timeoutMs, lock: await lockNow(now) }))
   } else {
     if (cmdline === undefined || !cmdline.includes(`${root}/bin/doorman-askpass`)) {
       return refuse('doorman: this request did not come from the doorman askpass helper.')
@@ -290,6 +344,8 @@ const handleRequest = async (line: string) => {
     if (sudoPid === undefined) return refuse('doorman: the sudo behind this request has gone.')
     const sudoArgs = (await cmdlineOf(sudoPid))?.slice(1) ?? []
     const isReal = await isRealSudo(sudoPid, read)
+    // An earlier sudo of the run may just have ended, having accepted the password.
+    await dropGone()
     await send(onPassword(broker, { pid, fifo, sudoPid, sudoArgs, isRealSudo: isReal, holdsFifo: isHolding, now, timeoutMs, lock: await lockNow(now) }))
   }
   await syncUi()
@@ -311,7 +367,8 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     broker.isInteractive = e.isInteractive
-    const root = $.plugin.root
+    // Resolved, as the scripts resolve themselves: a request must come from this very path.
+    const root = (await $.process.run(['readlink', '-f', $.plugin.root])).stdout.trim()
     // No runtime directory of the user's own (a container, some ssh logins, WSL): a private one in /tmp.
     const findRuntime = '[ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX'
     const runtime = (await $.process.run(['sh', '-c', findRuntime])).stdout.trim()
@@ -336,6 +393,9 @@ export const register: Register = (on, options) => {
       // The keyring already exposes the password, so it's held for the session, whatever ptrace_scope says.
       if (isKeyring) broker.rememberMs = Infinity
       else $.ui.log("rememberAcrossSessions is on, but secret-tool or its keyring service isn't available, so no password is saved.")
+    }
+    if (broker.rememberMs === 0 && Number(options.rememberMinutes) > 0) {
+      $.ui.log("the password isn't remembered between commands: kernel.yama.ptrace_scope is 0 or missing, so Claude's commands could read it from memory.")
     }
     io = {
       run: (argv, init) => $.process.run(argv, init),
@@ -400,10 +460,10 @@ export const register: Register = (on, options) => {
     $.clock.every(1000, () => {
       // A password held for the session alone needs no tick.
       const isExpiring = broker.remembered !== undefined && broker.remembered.until !== Infinity
-      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0) return
+      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0 && askedInBackground().length === 0) return
       void (async () => {
-        // Drop what's held for a sudo once its process has gone (onGone).
-        for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys()])) if (io !== undefined && (await parentOf(pid, io.read)) === undefined) onGone(broker, pid)
+        await dropGone()
+        await endBackground()
         await send(onTick(broker, await $.clock.now()))
         await syncUi()
       })()
@@ -413,13 +473,13 @@ export const register: Register = (on, options) => {
 
   // A password typed while doorman's prompt lacked the keyboard lands in Claude's input box.
   // While a password is wanted, a one-word prompt from the composer is held back once;
-  // sending it again within 30 s sends it.
-  let heldAt: number | undefined
+  // sending the same one again within 30 s sends it.
   on('prompt.submit', async ($, e, next) => {
     const now = await $.clock.now()
-    const isOneWord = /^\S+$/.test(e.text.trim())
-    if (e.origin.kind !== 'composer' || head(broker)?.kind !== 'password' || !isOneWord || (heldAt !== undefined && now - heldAt < 30_000)) return next(e)
-    heldAt = now
+    const text = e.text.trim()
+    const isSentAgain = heldBack?.text === text && now - heldBack.at < 30_000
+    if (e.origin.kind !== 'composer' || head(broker)?.kind !== 'password' || !/^\S+$/.test(text) || isSentAgain) return next(e)
+    heldBack = { text, at: now }
     return { drop: "doorman is waiting for your sudo password, and this one-word message may be it, so it wasn't sent. Type the password in doorman's prompt; to send this to Claude, send it again." }
   })
 
@@ -441,22 +501,22 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    running.set(e.tool_use_id, { command: e.command, description: e.description, agentId: e.agentId, found: classify(e.command).found })
+    await endBackgroundOf(e.command)
+    const call: Call = { command: e.command, description: e.description, agentId: e.agentId, found: classify(e.command).found }
+    running.set(e.tool_use_id, call)
     try {
-      return await next(e)
+      const answered = await next(e)
+      // Started in the background or moved there: the call has answered, but its shell runs on.
+      call.isBackground = (answered.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId !== undefined
+      return answered
     } finally {
-      running.delete(e.tool_use_id)
-      const replies = onRunEnd(broker, e.tool_use_id, await $.clock.now())
-      if (replies.length > 0) {
-        await send(replies)
-        await syncUi()
-      }
+      if (!call.isBackground) await endCall(e.tool_use_id, await $.clock.now())
     }
   })
 
   registerUi(on, {
     approve: (promptId, password) => answer(promptId, { approve: true, password }),
-    deny: (promptId, note) => answer(promptId, { deny: note }),
+    deny: promptId => answer(promptId, { deny: '' }),
     forget: async () => {
       onForget(broker)
       await syncUi()
