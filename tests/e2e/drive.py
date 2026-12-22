@@ -340,10 +340,36 @@ def narrow_terminal():
     ask("sudo id")
     question()
     approve()
-    see("press 1")
-    keys("1")
+    see("sudo needs your password")
+    see("press Enter")
+    keys("Enter")
     password(PASSWORD)
     result("uid=0")
+
+
+def narrow_terminal_draft():
+    """Text in the prompt: Enter still sends it. Stashed with Ctrl+S, it comes back after."""
+    start(columns=100, rememberMinutes=0)
+    ask("sudo id")
+    question()
+    approve()
+    see("press Enter")
+    type_text("sent while sudo waits")
+    see("Ctrl+S to stash text, then Enter")
+    keys("Enter")
+    see("Queued")
+    if "⏎ approve" in screen():
+        raise Failed("Enter opened the pane")
+    see("press Enter")
+    type_text("kept for later")
+    see("Ctrl+S to stash text, then Enter")
+    keys("C-s")
+    see("press Enter")
+    keys("Enter")
+    password(PASSWORD)
+    result("uid=0")
+    keys("C-s")
+    see("❯ kept for later")
 
 
 def last_try():
@@ -613,12 +639,13 @@ def shell_command_narrow():
     start(columns=100)
     typed("sudo id")
     see("sudo needs your approval")
-    keys("1")
+    see("press Enter")
+    keys("Enter")
     pane_question("$ sudo id")
     pane_approve()
     see("sudo needs your password")
-    see("press 1")
-    keys("1")
+    see("press Enter")
+    keys("Enter")
     password(PASSWORD)
     see("uid=0")
 
@@ -647,7 +674,7 @@ def shell_command_interrupted():
 
 SCENARIOS = [
     approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_unseen, without_the_shim, denied_at_password, password_timeout, approval_timeout,
-    nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal,
+    nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal, narrow_terminal_draft,
     shell_command, shell_command_denied, shell_command_expanded, shell_command_narrow, shell_command_interrupted, monitor, background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
     last_try, locked_account, timeouts_cost_no_strike, interrupted, session_closed,
 ]  # fmt: skip

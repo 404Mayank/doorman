@@ -177,6 +177,9 @@ export const forgetTyped = (keepId?: number) => {
   for (const id of cleared) if (id !== keepId) cleared.delete(id)
 }
 
+// The prompt the band is up for. Enter reads it before anything else, since every Enter comes past.
+let banded: PromptView | undefined
+
 export const registerUi = (on: On, actions: Actions) => {
   const approve = (prompt: PromptView) => {
     const password = typed.get(prompt.id) || undefined
@@ -295,14 +298,17 @@ export const registerUi = (on: On, actions: Actions) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const prompt = await read($, promptState)
-    if (prompt === null || !isInPane(prompt) || (await read($, placedState))) return next(e)
+    banded = prompt === null || !isInPane(prompt) || (await read($, placedState)) ? undefined : prompt
+    if (prompt === null || banded === undefined) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     const now = await read($, nowState)
+    // Enter would send it. The countdown redraws this each second.
+    const hasDraft = (await $.prompt.read()).text !== ''
 
     return (
       <Box>
         <Text>
-          doorman: sudo needs your {prompt.kind === 'approve' ? 'approval' : 'password'} ({secondsLeft(prompt, now)}s) · press 1{' '}
+          doorman: sudo needs your {prompt.kind === 'approve' ? 'approval' : 'password'} ({secondsLeft(prompt, now)}s) · {hasDraft ? 'Ctrl+S to stash text, then Enter' : 'press Enter'}{' '}
         </Text>
         <Button
           key="open-doorman"
@@ -311,13 +317,24 @@ export const registerUi = (on: On, actions: Actions) => {
           // A bare 1 in an empty prompt presses a band Button: no click or ctrl+x Tab needed.
           hotkey="1"
           onPress={async () => {
-            // The person's own press: the pane is seated at any width, and with the prompt
-            // holding the keys over an empty composer it should get them (unverified).
+            // The person's own press, so the pane is seated at any width.
             const opened = await $.ui.open(paneOptions(prompt))
             await update($, placedState, () => opened.isPlaced)
           }}
         />
       </Box>
     )
+  })
+
+  // While the band is up, Enter on an empty prompt opens the pane, and does no more than that: the
+  // answer is given in the pane. Opened before `next`, it counts as the person's own act, so the
+  // pane is seated at any width, with the keyboard (docs/gotchas.md § Mod API).
+  on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
+    if (banded === undefined) return next(e)
+    const options = paneOptions(banded)
+    if ((await $.prompt.read()).text !== '') return next(e)
+    const opened = await $.ui.open(options)
+    await update($, placedState, () => opened.isPlaced)
+    return {}
   })
 }

@@ -1068,13 +1068,6 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
     expect(await ui.find({ type: 'Text', text: /Long command: press ↑/ })).toBeDefined()
     await ui.unmount()
   })
-  test('where the pane is not seated, the band asks for the approval', async ($, on) => {
-    await unmatched($, on, newWorld({ isNarrow: true }))
-    const ui = await $.ui.mount({ plugin: 'doorman', component: 'AbovePrompt', props: { isWorking: false, isCollapsed: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} }, surface: 'terminal' } as unknown as Parameters<typeof $.ui.mount>[0])
-    expect(await ui.find({ type: 'Text', text: /sudo needs your approval/ })).toBeDefined()
-    expect((await ui.find({ type: 'Button', key: 'open-doorman' }))?.props.hotkey).toBe('1')
-    await ui.unmount()
-  })
   test("a request from a process that doesn't hold its FIFO is refused, not asked", async ($, on) => {
     const world = newWorld({ fifoHeld: 'another' })
     await unmatched($, on, world)
@@ -1105,6 +1098,22 @@ const callWith = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1],
   await settle($)
   return answered
 }
+
+// Enter opening the pane is tested in tests/e2e: the test kit raises no `ui.key`.
+test('where the pane is not seated by itself, the band says to press Enter, or first to stash a draft', async ($, on) => {
+  let text = ''
+  on('prompt.read', () => ({ value: { text, cursor: 0 } }))
+  stubOne(on, 'approve 10 r.10.5', shim, newWorld({ isNarrow: true }))
+  await startSession($)
+  await settle($)
+  for (const [draft, says] of [['', /sudo needs your approval \(90s\) · press Enter/], ['a draft', /sudo needs your approval \(90s\) · Ctrl\+S to stash text, then Enter/]] as const) {
+    text = draft
+    const ui = await $.ui.mount({ plugin: 'doorman', component: 'AbovePrompt', props: { isWorking: false, isCollapsed: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} }, surface: 'terminal' } as unknown as Parameters<typeof $.ui.mount>[0])
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'open-doorman' })).toBeDefined()
+    await ui.unmount()
+  }
+})
 
 describe('what Claude reads after a call that used sudo', () => {
   test('that nothing is cached, once a session, beside what other hooks say', async ($, on) => {
