@@ -7,10 +7,10 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 
 NAME = "doorman"
-TRACKING = -4  # font units per 1000, between letters
+TRACKING = -20  # font units per 1000, between letters
 HERE = Path(__file__).parent
 
-font = TTFont(HERE / "fonts" / "gabarito-latin-900-normal.woff")
+font = TTFont(HERE / "fonts" / "instrument-sans-latin-600-normal.woff")
 glyphs, cmap = font.getGlyphSet(), font.getBestCmap()
 scale = 1000 / font["head"].unitsPerEm
 pen = SVGPathPen(glyphs, ntos=lambda v: f"{v:.1f}".rstrip("0").rstrip("."))

@@ -1,15 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="doorman">
-  <rect width="512" height="512" fill="#FFB81C"/>
-  <g transform="translate(0 20)">
-  <path fill="#2747E8" d="M112 176H400V500H112Z"/>
-  <path fill="#1930B4" d="M140 378h96v96h-96zM252 378h96v96h-96z"/>
-  <circle cx="374" cy="426" r="15" fill="#FFB81C"/>
-  <rect x="134" y="246" width="244" height="106" rx="20" fill="#17122B"/>
-  <path fill="#fff" d="M152 264h92v10a46 46 0 0 1 -92 0z"/><path fill="#17122B" d="M192 260h38v18a19 19 0 0 1 -38 0z"/>
-  <path fill="#fff" d="M268 264h92v10a46 46 0 0 1 -92 0z"/><path fill="#17122B" d="M308 260h38v18a19 19 0 0 1 -38 0z"/>
-  <path fill="#E3273D" stroke="#E3273D" stroke-width="12" stroke-linejoin="round" d="M80 86Q256 -10 432 86L398 142H114Z"/>
-  <path fill="#FFF6E0" d="M108 146H404V184H108Z"/>
-  <path fill="#17122B" d="M92 180H420C428 206 418 228 394 230Q256 204 118 230C94 228 84 206 92 180Z"/>
-  <path fill="none" stroke="#FFB81C" stroke-width="13" stroke-linecap="round" d="M249 62l-9 62M272 62l-9 62M226 81h62M224 105h62"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="doorman">
+  <path fill="#15171A" d="M0 0H256V256H0z"/>
+  <g transform="translate(21.6 25.6) scale(.8)">
+  <mask id="doorman-root" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><path fill="#fff" d="M0 0H256V256H0z"/><path stroke="#000" stroke-width="13.5" transform="matrix(1 0.3 0 1 43 8)" d="M35 64v82M65 64v82M13 90h74M13 120h74"/></mask>
+  <path fill="#F2F4F6" mask="url(#doorman-root)" d="M43 8l100 30v210l-100 -30z"/>
+  <path fill="#7DB3F5" d="M153 8h60v210h-60z"/>
   </g>
 </svg>
