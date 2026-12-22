@@ -280,7 +280,7 @@ def password_timeout():
     question()
     approve()
     see("sudo needs your password")
-    result("the password wasn't typed in time", without=["uid=0"])
+    result("the password for this sudo wasn't typed in time", without=["uid=0"])
 
 
 def approval_timeout():
@@ -414,7 +414,7 @@ def timeouts_cost_no_strike():
     question()
     approve()
     see("sudo needs your password")
-    result("the password wasn't typed in time")
+    result("the password for this sudo wasn't typed in time")
     expect_failures(0)
 
 
