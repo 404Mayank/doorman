@@ -398,18 +398,25 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     broker.isInteractive = e.isInteractive
-    // Resolved, as the scripts resolve themselves: a request must come from this very path.
-    const root = (await $.process.run(['readlink', '-f', $.plugin.root])).stdout.trim()
-    // No runtime directory of the user's own (a container, some ssh logins, WSL): a private one in /tmp.
-    const findRuntime = '[ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX'
-    const runtime = (await $.process.run(['sh', '-c', findRuntime])).stdout.trim()
-    const claudePid = Number((await $.process.run(['sh', '-c', 'echo $PPID'])).stdout.trim())
+    // One process, then the environment, before anything slower: until then a sudo the person types goes
+    // straight to the real one. The path is resolved, as the scripts resolve themselves: a request must
+    // come from this very one. With no runtime directory of the user's own (a container, some ssh logins,
+    // WSL), a private one in /tmp.
+    const setup = `readlink -f "$1"; echo $PPID; [ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX`
+    const [root = '', pidText = '', runtime = ''] = (await $.process.run(['sh', '-c', setup, 'sh', $.plugin.root])).stdout.split('\n')
+    const claudePid = Number(pidText)
     if (runtime === '' || !Number.isInteger(claudePid)) {
       $.ui.log("doorman can't start: it found no private directory for its requests; sudo works as it would without it.")
       return started
     }
     const dir = `${runtime}/doorman/${claudePid}`
     context = { root, dir, claudePid }
+    await $.env.set('DOORMAN_DIR', dir)
+    // A request asked late may run to twice the timeout from its arrival (promote in hooks/broker.ts).
+    await $.env.set('DOORMAN_WAIT', String((2 * timeoutMs) / 1000 + 15))
+    // Last: without DOORMAN_DIR the shim passes sudo through.
+    const path = (await $.env.get('PATH')) ?? ''
+    if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
     const user = (await $.process.run(['id', '-un'])).stdout.trim()
     const zone = /^([+-])(\d\d)(\d\d)$/.exec((await $.process.run(['date', '+%z'])).stdout.trim())
     if (zone !== null) utcOffsetMs = (zone[1] === '-' ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3])) * 60_000
@@ -466,12 +473,6 @@ export const register: Register = (on, options) => {
     // $.state outlives a module reload but the broker doesn't: drop a prompt left from before.
     await update($, promptState, () => null)
     await $.ui.close({ id: PANE })
-
-    const path = (await $.env.get('PATH')) ?? ''
-    if (!path.split(':').includes(`${root}/bin`)) await $.env.set('PATH', `${root}/bin:${path}`)
-    await $.env.set('DOORMAN_DIR', dir)
-    // A request asked late may run to twice the timeout from its arrival (promote in hooks/broker.ts).
-    await $.env.set('DOORMAN_WAIT', String((2 * timeoutMs) / 1000 + 15))
 
     // The listener lives as long as the module (docs/gotchas.md § Live spike).
     void (async () => {

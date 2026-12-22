@@ -20,6 +20,7 @@ Residual risks:
 - Bash calls with the identical command, running at once, can't be told apart: Claude Code puts nothing per call on the process (checked 2026-12-22, 2.1.355). The dialog names the loops the request may come from. A call whose shell already had a request matched to it is told apart by that shell's pid. With `allowSubagents` off, it is asked if one of them is the main session.
 - sudo's own credential cache gains nothing from a doorman sudo: `sudo -k <command>` neither uses nor updates it ([gotchas](./gotchas.md#sudos-credential-cache-verified-2026-12-22)). Only a login made outside doorman, in the same Bash run, could be reused, and only by a sudo that skips the shim.
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
+- In the first moment of a session, before `session.start` has set `PATH`, a `!` sudo goes to the real one. Claude's own commands can't: the engine awaits the hook before the first prompt. Seen 2026-12-22 on a slow CI machine; since then the variables are set first (§ Session start).
 - A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. D28 arms D21 only after a verified shim request for a sudo listed in a sudo-only run, which shows that a bare `sudo` reaches the shim.
 - D21's root-shell exclusion is best effort: an editor or pager that sudo runs can still spawn a shell, and the doorman prompt is then the only review.
 - Approval runs through `$.ui.ask`, a `tool.call` of `AskUserQuestion` that passes every other installed plugin's hooks. A plugin that answers questions by itself would answer doorman's too. Deny comes first, which helps only against one that picks the first option, or the engine's idle auto-resolve.
@@ -45,10 +46,10 @@ Residual risks:
 `session.start` in `hooks/register.ts`:
 1. Resolves the plugin's path with `readlink -f`, since the scripts resolve their own and a request must come from that path. Learns Claude Code's pid (the `$PPID` of a `$.process.run` child) and sets the dir to `<runtime>/doorman/<claude pid>/`. `<runtime>` is `$XDG_RUNTIME_DIR` if it's writable, and otherwise a new private `/tmp/doorman-XXXXXXXX` (a container, some ssh logins, WSL), which stays after the session. With neither, doorman stays off and sudo behaves as it would without it.
 2. Keeps `isInteractive`, whether a person is at the prompt, for the gate (§ Gate) and the broker (§ Approval).
-3. Sets, with `$.env.set`:
-   - `PATH`: prepends `<root>/bin`, unless it's already there. This reaches every Bash call (verified 2026-10-28);
+3. Sets, with `$.env.set`, right after the one process step 1 takes, so that little can run before doorman stands in front of sudo:
    - `DOORMAN_DIR`;
-   - `DOORMAN_WAIT`, the requester's watchdog in seconds: twice the prompt timeout plus a margin, so the prompt's own timeout answers first, even for a request asked late.
+   - `DOORMAN_WAIT`, the requester's watchdog in seconds: twice the prompt timeout plus a margin, so the prompt's own timeout answers first, even for a request asked late;
+   - `PATH`, last, since without `DOORMAN_DIR` the shim passes sudo through: prepends `<root>/bin`, unless it's already there. This reaches every Bash call (verified 2026-10-28).
 
    `SUDO_ASKPASS` is not set globally. Only the shim sets it, for the sudo it execs. A sudo that skips the shim then fails as it would anyway ("a terminal is required"), before PAM, instead of costing a faillock strike.
 4. Reads, once:
@@ -73,7 +74,7 @@ Residual risks:
 | Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` with a short timeout (`send` in `hooks/register.ts`). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
 | Password reply (D30) | Before an `ok`, the mod removes the FIFO's path, so nothing new can open it by name. `bin/doorman-holders` then lists every process holding it, and anything but the helper and its children (the watchdog) means a deny instead, with a warning. So does a scan that doesn't list the helper itself, or a path that couldn't be removed. In each case the mod also kills the real sudo and then the helper (`stopAsker`), once `/proc` still shows each. Another reader can take the deny too, which left the helper waiting on its watchdog with the Bash call held open (seen live 2026-10-30). The password is written through `/proc/<helper>/fd/4`, once that still resolves to `<fifo> (deleted)`. `channelFault` and `send` in `hooks/register.ts` do this |
 | Helper failure | `bin/doorman-askpass` kills its real sudo after printing the note, so the failure costs no faillock strike (§ Password) |
-| Listener down | The requester checks `req` and the pidfile (`kill -0`) and denies at once: "doorman has stopped". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
+| Listener down | With no pidfile yet, the session is starting, and the requester waits for it, up to 10 s. Then it checks `req` and the pid (`kill -0`) and denies at once: "doorman has stopped". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
 
 ## Verification (D17)
 

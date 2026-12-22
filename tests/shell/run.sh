@@ -222,6 +222,21 @@ run_cases() {
   [ "$(cat "$tmp/o")" = 'REAL [true]' ]
   check 'the shim skips another doorman shim' $?
 
+  # A sudo typed right after the start: the mod has set DOORMAN_DIR, and its listener comes up later.
+  mkfifo "$tmp/out2"
+  (
+    export DOORMAN_DIR="$tmp/late"
+    ( sleep 0.5; exec $SH "$bin/doorman-listen" "$DOORMAN_DIR" >"$tmp/out2" ) &
+    listener=$!
+    $SH "$bin/sudo" id >"$tmp/o" 2>"$tmp/e" &
+    exec 5<"$tmp/out2"
+    respond 'exec\n'
+    wait $!
+    kill "$listener"
+  ) 2>/dev/null
+  grep -q '^REAL \[-A\] \[-k\] \[id\]' "$tmp/o"
+  check 'a sudo that comes before the listener waits for it' $?
+
   # A dead listener means an immediate deny, never a fall-through.
   kill "$listener"
   wait "$listener" 2>/dev/null
