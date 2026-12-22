@@ -71,7 +71,7 @@ def type_text(text):
     tmux("send-keys", "-t", "t", "-l", "--", text)
 
 
-def start(shell="bash", columns=200, runtime=RUNTIME, **options):
+def start(shell="bash", columns=200, runtime=RUNTIME, plugin=HOME / "doorman", allow=("Bash",), classic=False, **options):
     """A fresh Claude Code session; `options` are doorman's own."""
     global last_question
     stop()
@@ -79,7 +79,7 @@ def start(shell="bash", columns=200, runtime=RUNTIME, **options):
     api.results.clear()
     settings = {
         # Auto mode needs its server-side check, which the stand-in API doesn't have.
-        "permissions": {"allow": ["Bash"], "defaultMode": "default", "disableAutoMode": "disable"},
+        "permissions": {"allow": list(allow), "defaultMode": "default", "disableAutoMode": "disable"},
         "pluginConfigs": {"doorman": {"options": options}},
     }
     (HOME / ".claude/settings.json").write_text(json.dumps(settings))
@@ -90,9 +90,11 @@ def start(shell="bash", columns=200, runtime=RUNTIME, **options):
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_AUTOUPDATER": "1",
         **({"XDG_RUNTIME_DIR": runtime} if runtime else {}),
+        # The renderer Claude Code falls back to, which wraps a long line in a pane.
+        **({"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"} if classic else {}),
     }
     command = ["env", *(f"{name}={value}" for name, value in environment.items())]
-    command += [str(HOME / ".local/bin/claude"), "--plugin-dir", str(HOME / "doorman"), "--debug-file", str(HOME / "debug.log")]
+    command += [str(HOME / ".local/bin/claude"), "--plugin-dir", str(plugin), "--debug-file", str(HOME / "debug.log")]
     tmux("new-session", "-d", "-s", "t", "-x", str(columns), "-y", "50", *command)
     see("for shortcuts")
 
@@ -381,6 +383,101 @@ def session_closed():
     expect_failures(0)
 
 
+def background():
+    """A sudo in the background is matched, asked about and approved after its Bash call has answered."""
+    start()
+    ask("BG sudo id >/dev/null && echo $((6 * 7)) >ran")
+    result("running in background")
+    question("Claude ran: sudo id >/dev/null && echo $((6 * 7)) >ran")
+    approve()
+    password(PASSWORD)
+    wait(lambda: (HOME / "work/ran").exists(), "end of the background command")
+
+
+def background_denied():
+    """A deny covers the run there too, and the finished call doesn't make the next one ambiguous."""
+    command = "sudo id >$HOME/work/denied; sudo whoami; echo ended >$HOME/work/ended"
+    ended = HOME / "work/ended"
+    start()
+    ask(f"BG {command}")
+    result("running in background")
+    question(f"Claude ran: {command}")
+    deny()
+    wait(ended.exists, "end of the background command")
+    ask(command)
+    question(f"Claude ran: {command}")
+    if "identical" in screen():
+        raise Failed("the finished call still counts")
+    deny()
+    result("denied by user")
+
+
+def moved_to_background():
+    """Ctrl+B while the command runs, before its sudo."""
+    start()
+    ask("sleep 4; sudo id")
+    see("$ sleep 4; sudo id")
+    keys("C-b")
+    result("backgrounded by user")
+    question("Claude ran: sleep 4; sudo id")
+    deny()
+
+
+def subagent_background():
+    """With allowSubagents off, a subagent's sudo is refused, in the background too."""
+    out = HOME / "work/subagent"
+    for prefix in ("", "BG "):
+        out.unlink(missing_ok=True)
+        start()
+        ask(f"AGENT {prefix}sudo id >$HOME/work/subagent 2>&1; echo ended >>$HOME/work/subagent")
+        wait(lambda: out.exists() and "ended" in out.read_text(), "end of the subagent's command")
+        if "only the main session can use sudo" not in out.read_text():
+            raise Failed(f"the subagent got {out.read_text()!r}")
+        if "Run as root?" in screen():
+            raise Failed("the subagent's sudo was asked about")
+
+
+def long_command():
+    """A long Bash command is cut in the question. A sudo too long to show is refused, not asked."""
+    start(classic=True)
+    ask("echo LONG >/dev/null && sudo id")
+    question("$ sudo id", "more characters")
+    approve()
+    password(PASSWORD)
+    result("uid=0")
+    ask("sudo echo LONG")
+    result("too long to show the user", "to a file first", without=["denied by user"])
+
+
+def symlinked_plugin():
+    link = HOME / "link"
+    link.symlink_to(HOME / "doorman")
+    start(plugin=link)
+    ask("sudo id")
+    question()
+    approve()
+    password(PASSWORD)
+    result("uid=0")
+
+
+def sudo_function():
+    """A shell function named sudo skips the shim. `env sudo` reaches it, which must not arm D21."""
+    sudoers("NOPASSWD: ALL")
+    profile = HOME / ".zshrc"
+    profile.write_text('sudo() { /usr/bin/sudo "$@"; }\n')
+    try:
+        start(shell="zsh", allow=["Bash(env:*)"])
+        ask("env sudo true")
+        question("$ sudo true")
+        approve()
+        result()
+        ask("sudo id")
+        see("Do you want to proceed?")
+        keys("Escape")
+    finally:
+        profile.unlink()
+
+
 def sudo_runs():
     names = (Path(f"/proc/{pid}/comm") for pid in os.listdir("/proc") if pid.isdigit())
     return any(name.exists() and name.read_text() == "sudo\n" for name in names)
@@ -409,6 +506,7 @@ def expect_failures(count):
 SCENARIOS = [
     approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_at_password, password_timeout, approval_timeout,
     nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal,
+    background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
     last_try, locked_account, timeouts_cost_no_strike, interrupted, session_closed,
 ]  # fmt: skip
 

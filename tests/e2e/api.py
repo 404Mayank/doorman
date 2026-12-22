@@ -1,6 +1,7 @@
 """A stand-in for the Messages API. A prompt `RUN: <command>` is answered with a Bash
-call for each ` ;; `-separated command, and the results with `DONE`. `results` collects
-what Claude got back, one entry per turn."""
+call for each ` ;; `-separated command, and the results with `DONE`. `BG ` before a command
+runs it in the background, and `AGENT ` before the whole prompt's commands has a subagent
+run them. `LONG` stands for 2500 characters. `results` collects what Claude and its subagents got back, one entry per turn."""
 
 import json
 from http.server import BaseHTTPRequestHandler
@@ -27,10 +28,20 @@ def answer(messages):
     line = next((line for line in text_of(last).splitlines() if line.startswith("RUN: ")), None)
     if line is None:
         return [{"type": "text", "text": "ok"}]
-    return [
-        {"type": "tool_use", "id": f"toolu_{next(ids)}", "name": "Bash", "input": {"command": command, "description": "Test command"}}
-        for command in line[len("RUN: ") :].split(" ;; ")
-    ]
+    commands = line[len("RUN: ") :]
+    if commands.startswith("AGENT "):
+        task = {"description": "Test task", "prompt": "RUN: " + commands[len("AGENT ") :], "subagent_type": "general-purpose"}
+        return [tool_use("Agent", task)]
+    return [bash(command) for command in commands.split(" ;; ")]
+
+
+def tool_use(name, given):
+    return {"type": "tool_use", "id": f"toolu_{next(ids)}", "name": name, "input": given}
+
+
+def bash(command):
+    background = {"run_in_background": True} if command.startswith("BG ") else {}
+    return tool_use("Bash", {"command": command.removeprefix("BG ").replace("LONG", "x" * 2500), "description": "Test command", **background})
 
 
 class Handler(BaseHTTPRequestHandler):
