@@ -276,6 +276,8 @@ For an unmatched request (D35). Claude Code draws no dialog while a `!` command 
 - **Too long** is judged by the dialog's limit (`MAX_QUESTION`), and refused with the same note.
 - **When it may not fit** the seated pane, which then scrolls to its buttons and leaves the start of the command out of view, it says to press ↑ and read from the start (`mayOverflow`, which errs towards saying so).
 - **Deny, then Approve,** plus Forget password while one is remembered. The focus starts on Deny, so a stray Enter only denies. Approve does nothing in the first half second after the pane has opened (`SETTLE_MS` in `hooks/register.ts`), for keys meant for whatever had the keyboard before. Each button's key carries the request's number, so the focus can't stay on Approve from one request to the next.
+- **Left and Right** move between the buttons, here and in the password pane, and stop at the ends (user, 2026-12-22, on this pane: "tab isnt the way to go about navigating naturally"). In the password field they move the cursor. Tab, Up and Down are Claude Code's own.
+- **After Approve the pane stays open** ("Waiting for sudo…"), so in a narrow terminal the password follows with no second Enter (user, 2026-12-22: "why repeat i just pressed enter"). It closes when the sudo ends, or after 3 seconds without a password request (`LINGER_MS` in `hooks/register.ts`), so a passwordless command that runs long doesn't keep the keyboard.
 - **Covers** only that sudo.
 - **Esc** gives the keys back to the prompt; a second Esc ends a `!` command, and its request with it.
 - **From a phone** it can't be answered, since a pane doesn't show there: it times out.

@@ -598,7 +598,9 @@ def pane_question(*texts):
 
 def pane_approve():
     # From Deny, where the focus starts.
-    keys("Tab", "Enter")
+    keys("Right")
+    time.sleep(0.3)
+    keys("Enter")
 
 
 def shell_command():
@@ -615,10 +617,15 @@ def shell_command():
 
 
 def shell_command_denied():
-    """A stray Enter lands on Deny. So nothing runs."""
+    """A stray Enter lands on Deny, where Left stays. So nothing runs."""
     start()
     typed("sudo id")
     pane_question()
+    for key in ("Left", "Right", "Right", "Left", "Left"):
+        keys(key)
+        time.sleep(0.3)
+    # Not Claude Code's agents screen, which Left opens from the prompt.
+    see("[ Deny ] [ Approve ]")
     keys("Enter")
     see("doorman: the user denied this sudo, so it was not run.")
     if "uid=0" in screen():
@@ -648,10 +655,16 @@ def shell_command_narrow():
     keys("Enter")
     pane_question("$ sudo id")
     pane_approve()
+    # The pane is still open, so the password follows with no key in between.
     see("sudo needs your password")
-    see("press Enter")
+    see("⏎ approve")
+    # In the field, Left moves the cursor.
+    type_text(PASSWORD[:-2] + PASSWORD[-1])
+    time.sleep(0.5)
+    keys("Left")
+    type_text(PASSWORD[-2])
+    time.sleep(0.5)
     keys("Enter")
-    password(PASSWORD)
     see("uid=0")
 
 

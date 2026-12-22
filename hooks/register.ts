@@ -66,6 +66,11 @@ let shown: { id: number; at: number } | undefined
 let askedPromptId: number | undefined
 // A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its pane opened is ignored.
 const SETTLE_MS = 500
+// The sudo last approved in the pane, which stays open for the password that sudo may ask for next:
+// closed, only the person could open it again in a narrow terminal. A sudo that needs none says so
+// only by ending, so not for longer than LINGER_MS.
+let lingering: { pid: number; until: number } | undefined
+const LINGER_MS = 3000
 // The last one-word prompt held back, for the password prompt then up. It may be the password.
 let heldBack: { text: string; at: number } | undefined
 
@@ -227,7 +232,10 @@ const syncUi = async () => {
     if (length > MAX_QUESTION) return refuseTooLong(view.id, length, now)
   }
   await io.setView(view, now)
-  if (inPane?.id !== shown?.id) {
+  const plan = lingering === undefined ? undefined : broker.plans.get(lingering.pid)
+  const isLingering = view === null && lingering !== undefined && now < lingering.until && plan !== undefined && !plan.hasAsked
+  if (!isLingering) lingering = undefined
+  if (inPane?.id !== shown?.id && !isLingering) {
     forgetTyped(inPane?.id)
     heldBack = undefined
     // Infinity until the pane is open, which can take a while on a slow machine.
@@ -492,7 +500,7 @@ export const register: Register = (on, options) => {
     $.clock.every(1000, () => {
       // A password held for the session alone needs no tick.
       const isExpiring = broker.remembered !== undefined && broker.remembered.until !== Infinity
-      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0 && askedInBackground().length === 0) return
+      if (broker.queue.length === 0 && !isExpiring && broker.plans.size === 0 && broker.sent.size === 0 && askedInBackground().length === 0 && lingering === undefined) return
       void (async () => {
         await dropGone()
         await endBackground()
@@ -559,7 +567,12 @@ export const register: Register = (on, options) => {
   registerUi(on, {
     approve: async (promptId, password) => {
       if (io === undefined || shown?.id !== promptId) return
-      if (head(broker)?.kind === 'approve' && (await io.now()) - shown.at < SETTLE_MS) return
+      const asking = head(broker)
+      if (asking?.kind === 'approve') {
+        const now = await io.now()
+        if (now - shown.at < SETTLE_MS) return
+        lingering = { pid: asking.pid, until: now + LINGER_MS }
+      }
       await answer(promptId, { approve: true, password })
     },
     deny: promptId => answer(promptId, { deny: '' }),

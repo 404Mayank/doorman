@@ -37,6 +37,8 @@ type World = {
   asked: { question: string; options: string[] }[]
   /** Each pane opened. */
   opened: string[]
+  /** How often the pane was closed. */
+  closes: number
   /** How long a pane takes to open, in milliseconds. */
   openTakes?: number
   /** The pane isn't seated until the person opens it. */
@@ -176,10 +178,13 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     if (world.openTakes !== undefined) await world.clock?.sleep(world.openTakes)
     return { value: { isPlaced: !world.isNarrow } } as { value: { isPlaced: true } }
   })
-  on('ui.close', () => ({ value: undefined }))
+  on('ui.close', () => {
+    world.closes += 1
+    return { value: undefined }
+  })
 }
 
-const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], steps: [], root: '', answers: [], asked: [], opened: [], secrets: [], logs: [], ...extra })
+const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], steps: [], root: '', answers: [], asked: [], opened: [], closes: 0, secrets: [], logs: [], ...extra })
 
 // One request from pid 10, whose cmdline the test gives.
 const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World, start?: Promise<void>, onReply?: () => void) => {
@@ -1079,10 +1084,34 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
     await press($, 'approve-1')
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
   })
-  test('Deny refuses it', async ($, on) => {
+  // In a narrow terminal only the person can open the pane again.
+  test('once approved, the pane stays for the password, up to 3 s', async ($, on) => {
     const world = newWorld()
     await unmatched($, on, world)
+    await world.clock?.advance(500)
+    const before = world.closes
+    await press($, 'approve-1')
+    await world.clock?.advance(2000)
+    expect(world.closes).toBe(before)
+    await world.clock?.advance(2000)
+    expect(world.closes).toBe(before + 1)
+  })
+  test('or until its sudo ends without asking for one', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world)
+    await world.clock?.advance(500)
+    const before = world.closes
+    await press($, 'approve-1')
+    world.goneShells = new Set([10])
+    await world.clock?.advance(1000)
+    expect(world.closes).toBe(before + 1)
+  })
+  test('Deny refuses it, and closes the pane', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world)
+    const before = world.closes
     await press($, 'deny-1')
+    expect(world.closes).toBe(before + 1)
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: `deny\n${DENIED}\n` }])
   })
   test('an approval covers no other sudo: the same one again is asked again', async ($, on) => {
@@ -1143,7 +1172,7 @@ const callWith = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1],
   return answered
 }
 
-// Enter opening the pane is tested in tests/e2e: the test kit raises no `ui.key`.
+// Enter opening the pane, and the arrows in it, are tested in tests/e2e: the test kit raises no `ui.key`.
 test('where the pane is not seated by itself, the band says to press Enter, or first to stash a draft', async ($, on) => {
   let text = ''
   on('prompt.read', () => ({ value: { text, cursor: 0 } }))
