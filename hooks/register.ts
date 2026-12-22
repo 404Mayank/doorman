@@ -57,8 +57,6 @@ let savedLookup: Promise<void> | undefined
 let utcOffsetMs = 0
 // A verified shim request from a matched run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
-// From session.start: a subagent's sudo needs a person, and its loop's approver may not tell.
-let isInteractive = false
 // The password prompt the pane shows, and the approve prompt last put to the dialog.
 let shownPromptId: number | undefined
 let askedPromptId: number | undefined
@@ -312,7 +310,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    isInteractive = e.isInteractive
+    broker.isInteractive = e.isInteractive
     const root = $.plugin.root
     // No runtime directory of the user's own (a container, some ssh logins, WSL): a private one in /tmp.
     const findRuntime = '[ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX'
@@ -433,7 +431,7 @@ export const register: Register = (on, options) => {
       agentId: e.agentId,
       approver: e.approver,
       allowsSubagents: broker.allowSubagents,
-      isInteractive,
+      isInteractive: broker.isInteractive,
       ceiling: e.ceiling,
       isArmed: hasSeenShim,
     }

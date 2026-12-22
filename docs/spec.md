@@ -43,7 +43,7 @@ Residual risks:
 
 `session.start` in `hooks/register.ts`:
 1. Learns Claude Code's pid (the `$PPID` of a `$.process.run` child) and sets the dir to `<runtime>/doorman/<claude pid>/`. `<runtime>` is `$XDG_RUNTIME_DIR` if it's writable, and otherwise a new private `/tmp/doorman-XXXXXXXX` (a container, some ssh logins, WSL), which stays after the session. With neither, doorman stays off and sudo behaves as it would without it.
-2. Keeps `isInteractive`, whether a person is at the prompt, for the gate (§ Gate).
+2. Keeps `isInteractive`, whether a person is at the prompt, for the gate (§ Gate) and the broker (§ Approval).
 3. Sets, with `$.env.set`:
    - `PATH`: prepends `<root>/bin`, unless it's already there. This reaches every Bash call (verified 2026-10-28);
    - `DOORMAN_DIR`;
@@ -156,6 +156,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **Approving covers the run.** A later request in the same run is approved without a prompt only when its argv equals a sudo the classifier listed. The classifier lists sudos only for strict lines, whose words are all static. Anything else gets its own prompt (strict): a sudo the classifier didn't list (such as one inside a script), or one from a different run.
 - **A deny or timeout covers the run.** Every later request in that run, queued or new, is denied with the same note (D21).
 - **Unmatched requests** (the run can't be matched, or has ended) are shown as such, and one that matches several identical calls names who ran them (`candidates`). Both need their own approval.
+- **With no person at the prompt** (`broker.isInteractive`), every request that would authenticate is denied with `NO_PERSON_DENY`. The gate already denies the strict lines.
 - **A subagent's run** is denied unless `allowSubagents` is on (D5). The broker checks this itself, since the gate sees strict lines only. The gate reads the same field (`broker.allowSubagents`). With it on, a subagent's run is asked like any other, one approval per run included.
 - **Timeouts:** the `timeoutSeconds` option (§ Options, D27), counted from a request's arrival. A request asked only after others, such as from parallel Bash calls, gets a full timeout from when it's asked, but at most twice the timeout from its arrival (`promote` in `hooks/broker.ts`, user, 2026-10-30). The requester's watchdog allows for that. Claude's Bash timeout still bounds a waiting call: when it ends the call, its requests are dismissed (run end).
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.

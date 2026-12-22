@@ -75,7 +75,6 @@ Checks still to run against the real thing:
 - How `approver: 'host'` surfaces (desktop app, SDK) behave; the gate denies sudo there for now.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
 - Remote Control (2026-10-30): `$.ui.ask` shows and can be answered there, and a doorman pane doesn't show.
-- Whether a real background subagent's Bash call carries `agentId` and no `approver`, so the gate denies it.
 - **Open: the same-user password race (D30's residual).** A thief that opens `/proc/<helper>/fd/4` in the milliseconds after the holder check can still read the password. Plan: have the mod tell Claude, through its system prompt (`prompt.compose`), never to read doorman's FIFOs or `/proc` fds. That reverses D12 (no system-prompt note), so decide it with D12.
 - Whether a hot reload mid-request, or a helper killed mid-wait, leaves no stuck pane. A `touch` of a hooks file didn't visibly reload the module (2026-10-28), so test it with a real content change.
 
@@ -86,13 +85,9 @@ Build order:
 4. In progress: v1 ([plan-v1.md](./plan-v1.md)): the keyring (D16), sudo for subagents, any Linux, packaging.
 
 Later:
-- **`allowSubagents`, as the user proposed 2026-10-30:** a subagent's sudo, background ones included, is asked in the main session's approval dialog instead of being denied (D5).
-  - The dialog names the subagent (its type, and the Agent call's task description) and the subagent's own reason, given through a doorman tool or its request.
-  - It labels the reason as the subagent's words, not checked by doorman, because it's model-written and could carry prompt injection.
-  - Not designed yet.
 - a FIDO key (`pam_u2f`) so no password is typed; phone approval through a root helper service.
 
-For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` in a second terminal. The "term use" peer session can drive one, and it never types a password. The install route for others (a marketplace in this repo) is set up when the mod is shared.
+For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` in a second terminal. The "term use" peer session can drive one, and it never types a password. The marketplace file for others is `.claude-plugin/marketplace.json`.
 
 ## Find by task
 
@@ -133,6 +128,7 @@ For development, run `claude --plugin-dir /home/zyrus/Desktop/Projects/doorman` 
 | [spec.md](./spec.md) | Behavior spec | Security model, classifier, gate, request protocol, verification, shim, approval, password, prompts, options |
 | [decisions.md](./decisions.md) | Decision record | Agreed and replaced decisions, rejected options |
 | [gotchas.md](./gotchas.md) | Verified facts | sudo/askpass behavior, machine facts, mod-API limits |
+| [contributing.md](./contributing.md) | For contributors | Loading a development copy, running the checks |
 | [conventions.md](./conventions.md) | Working rules | Use of cc-askpass, verifying against the Claude Code docs |
 | [context/research.md](./context/research.md) | Context material (2026-10-25) | Goal, prior art, cc-askpass code map, dev-machine survey |
 | [context/design-2026-10-25.md](./context/design-2026-10-25.md) | Context material: the original `SPEC.md`, kept as written | Nothing; superseded by the docs above |

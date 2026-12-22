@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { createBroker, head, isHeld, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onTick, onUndelivered } from '../hooks/broker'
 import type { Run } from '../hooks/broker'
 import { classify } from '../hooks/classify'
-import { SUBAGENT_DENY } from '../hooks/gate'
+import { NO_PERSON_DENY, SUBAGENT_DENY } from '../hooks/gate'
 
 const run = (command: string, agentId?: string): Run => ({ id: `run:${command}`, command, agentId, found: classify(command).found })
 const T = 90_000
@@ -26,6 +26,11 @@ describe('approve requests', () => {
     const { broker, replies } = approve(createBroker({ allowSubagents: true }), { run: run('sudo true', 'a1') })
     expect(replies).toEqual([])
     expect(head(broker)?.run?.agentId).toBe('a1')
+  })
+  test('with no person at the prompt it is denied, and what never authenticates still passes', () => {
+    const nobody = () => createBroker({ isInteractive: false })
+    expect(approve(nobody()).replies).toEqual([{ fifo: 'r.10', text: `deny\n${NO_PERSON_DENY}` }])
+    expect(approve(nobody(), { args: ['-V'] }).replies).toEqual([{ fifo: 'r.10', text: 'pass' }])
   })
   test('one of several identical calls is asked on its own, unless only subagents ran them', () => {
     const two = (...agentIds: (string | undefined)[]) => agentIds.map(agentId => run('sudo true', agentId))

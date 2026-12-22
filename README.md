@@ -32,7 +32,7 @@ Then restart Claude Code.
 - **Claude Code in a terminal.** Tested only on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
 - **`secret-tool`** and a running keyring, only if you turn on saving the password.
 
-doorman is for the terminal only. In the desktop app, the VS Code extension and `claude -p`, a plain `sudo` command is meant to be refused with a message; the desktop app and VS Code haven't been tried. A command doorman can't read in advance, such as one with a pipe, isn't refused up front: in `claude -p` it is still not approved, and in the desktop app and VS Code what happens is unknown.
+doorman is for the terminal only. In `claude -p`, `sudo` is refused with a message, since nobody can answer. The desktop app and the VS Code extension are meant to refuse it too, but haven't been tried.
 
 ## What it looks like
 

@@ -4,7 +4,7 @@
 import type { Found } from './classify'
 import { isLastTry } from './faillock'
 import type { Lock } from './faillock'
-import { SUBAGENT_DENY } from './gate'
+import { NO_PERSON_DENY, SUBAGENT_DENY } from './gate'
 import { planShim } from './shim-plan'
 
 /** `description` is the Bash call's own, as its model wrote it. */
@@ -46,6 +46,8 @@ export type Broker = {
   rememberMs: number
   /** The allowSubagents option; the gate reads it here too. */
   allowSubagents: boolean
+  /** A person is at the prompt (`session.start`); the gate reads it here too. */
+  isInteractive: boolean
   /** Per run, what the user decided. */
   verdicts: Map<string, Verdict>
   /** Per approved shim pid (the pid sudo runs as after exec): the arguments it may run with. */
@@ -62,9 +64,10 @@ export type Broker = {
   nextId: number
 }
 
-export const createBroker = (options: { rememberMs?: number; allowSubagents?: boolean } = {}): Broker => ({
+export const createBroker = (options: { rememberMs?: number; allowSubagents?: boolean; isInteractive?: boolean } = {}): Broker => ({
   rememberMs: options.rememberMs ?? 0,
   allowSubagents: options.allowSubagents ?? false,
+  isInteractive: options.isInteractive ?? true,
   verdicts: new Map(),
   plans: new Map(),
   passwords: new Map(),
@@ -161,6 +164,7 @@ export const onApprove = (
   const plan = planShim(args)
   if (plan.kind === 'pass') return [{ fifo, text: 'pass' }]
   if (plan.kind === 'refuse') return [deny(fifo, plan.note)]
+  if (!broker.isInteractive) return [deny(fifo, NO_PERSON_DENY)]
   const from = run === undefined ? candidates : [run]
   if (from.length > 0 && from.every(one => one.agentId !== undefined) && !broker.allowSubagents) return [deny(fifo, SUBAGENT_DENY)]
 
