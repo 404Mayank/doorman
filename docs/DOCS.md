@@ -83,7 +83,7 @@ Build order:
 1. Done: scaffold; classifier; gate and call recorder.
 2. Done: M1, listener, shim, askpass helper, broker and prompt pane, with no real sudo run.
 3. Done: M2, live-checked 2026-10-30 (§ Current state).
-4. Next: cross-session remembering in the keyring (D16).
+4. In progress: v1 ([plan-v1.md](./plan-v1.md)): the keyring (D16), sudo for subagents, any Linux, packaging.
 
 Later:
 - **`allowSubagents`, as the user proposed 2026-10-30:** a subagent's sudo, background ones included, is asked in the main session's approval dialog instead of being denied (D5).
