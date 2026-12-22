@@ -18,6 +18,7 @@ import api
 PASSWORD = os.environ.pop("DOORMAN_TEST_PASSWORD")
 WRONG = os.environ.pop("DOORMAN_TEST_WRONG")
 HOME = Path("/home/tester")
+server = 0
 RUNTIME = "/run/user/tester"
 FAILLOCK_PAM = """\
 auth required pam_faillock.so preauth
@@ -38,7 +39,7 @@ def as_tester(argv, **extra):
 
 
 def tmux(*args):
-    return as_tester(["tmux", *args]).stdout
+    return as_tester(["tmux", "-L", f"t{server}", *args]).stdout
 
 
 def screen():
@@ -73,8 +74,10 @@ def type_text(text):
 
 def start(shell="bash", columns=200, runtime=RUNTIME, plugin=HOME / "doorman", allow=("Bash",), classic=False, **options):
     """A fresh Claude Code session; `options` are doorman's own."""
-    global last_question
+    global last_question, server
     stop()
+    # A new server each time: one still shutting down would refuse the session.
+    server += 1
     last_question = 0
     api.results.clear()
     settings = {
