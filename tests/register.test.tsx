@@ -1191,6 +1191,37 @@ test('where the pane is not seated by itself, the band says to press Enter, or f
   }
 })
 
+describe('what the system prompt says of sudo', () => {
+  const sections = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], given: { isInteractive?: boolean; isTeammate?: boolean } = {}) => {
+    stubOne(on, '', shim, newWorld())
+    on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hello', scope: 'shared' }] }))
+    await startSession($, given.isInteractive)
+    const composed = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: ['Bash'], outputStyle: null, traits: given.isTeammate ? ['teammate'] : [] })
+    return composed.sections
+  }
+  const TOLD = ['intro', 'doorman:sudo']
+  const ids = (list: Awaited<ReturnType<typeof sections>>) => list.map(one => one.id)
+
+  test('that Claude can use it, only when the task needs root', async ($, on) => {
+    const told = await sections($, on)
+    expect(ids(told)).toEqual(TOLD)
+    expect(told[1]?.text).toContain('only when the task really needs root')
+    expect(told[1]?.scope).toBe('session')
+  })
+  test('nothing with nobody at the prompt', async ($, on) => {
+    expect(ids(await sections($, on, { isInteractive: false }))).toEqual(['intro'])
+  })
+  test('nothing with nobody asked', { options: { dangerouslyAutoApprove: true } }, async ($, on) => {
+    expect(ids(await sections($, on))).toEqual(['intro'])
+  })
+  test('nothing to a teammate, whose sudo is refused', async ($, on) => {
+    expect(ids(await sections($, on, { isTeammate: true }))).toEqual(['intro'])
+  })
+  test('the same to a teammate that may use sudo', { options: { allowSubagents: true } }, async ($, on) => {
+    expect(ids(await sections($, on, { isTeammate: true }))).toEqual(TOLD)
+  })
+})
+
 describe('what Claude reads after a call that used sudo', () => {
   test('that nothing is cached, once a session, beside what other hooks say', async ($, on) => {
     const world = newWorld({ answers: [APPROVE, APPROVE] })

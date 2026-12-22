@@ -380,6 +380,8 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
 // The tools whose `command` runs in a shell under Claude Code.
 const SHELL_TOOLS = ['Bash', 'Monitor'] as const
 
+const CAN_USE_SUDO =
+  "You can use sudo, but only when the task really needs root. Run it as plain sudo from the Bash tool: doorman asks the user to approve each command and gets any password from them itself. If the task can be done without root, do it without."
 const HOW_IT_WORKS = 'The user approved this sudo through doorman. Nothing is cached: each new sudo command asks them again, and sudo -n or sudo -v proves nothing. Use plain sudo.'
 const AUTO_APPROVED =
   "doorman ran this sudo without asking the user, because they turned that on. So nobody has checked your sudo commands: run only what the task needs, and ask the user before anything that is hard to undo. Use plain sudo."
@@ -512,6 +514,14 @@ export const register: Register = (on, options) => {
       })()
     })
     return started
+  })
+
+  // Told only where a sudo can be approved, and never where nobody would check it.
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if (context === undefined || !broker.isInteractive || broker.autoApproves) return composed
+    if (e.traits.includes('teammate') && !broker.allowSubagents) return composed
+    return { sections: [...composed.sections, { id: 'doorman:sudo', text: CAN_USE_SUDO, scope: 'session' }] }
   })
 
   // A password typed while doorman's prompt lacked the keyboard lands in Claude's input box.

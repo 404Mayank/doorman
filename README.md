@@ -71,6 +71,7 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 
 ## How it behaves
 
+- **When Claude uses it.** doorman tells Claude it can use `sudo`, but only when the task really needs root. With [YOLO](#yolo) on, it doesn't say so.
 - **Remembering.** A typed password is kept in memory for 5 minutes, so the next command needs only Approve. To drop it, choose **Approve, type password again** in the dialog: doorman forgets it, deletes it from the keyring if it was saved there, and the pane asks for a new one. **Forget password** does the same without approving anything, but you will rarely see it: the pane opens only when there is no password to send, so the button shows only if you typed one for another `sudo` while this one waited.
 - **Permission prompts.** A command made only of `sudo` calls skips Claude Code's own permission prompt and the auto mode check: doorman's question is its only review. One too long for the question to show whole gets both. Your own permission rules and hooks still apply. The first `sudo` of a session may still get both. A command that mixes `sudo` with anything else gets Claude Code's usual review, and then doorman's.
 - **Passwordless commands.** A `NOPASSWD` command still needs your approval. It never asks for a password.
@@ -175,6 +176,7 @@ doorman can leave its request folders behind: `$XDG_RUNTIME_DIR/doorman/`, which
 ## Privacy
 
 - doorman has no telemetry and makes no network calls. It sends nothing to its author.
+- Claude's system prompt gets a short note that it can use `sudo`, but only when the task really needs root (not with YOLO on).
 - Claude sees the output of the commands you approve, and why one was refused, with any reason you typed. After the first `sudo` it also gets a short note, which you don't see, that nothing is cached and you are asked each time (or, with YOLO on, that you weren't asked). It isn't given your password.
 - The approval question, with the command in it, goes wherever Claude Code shows its questions, including your phone if Remote Control is on.
 - The password is held in memory, and written to your keyring only if you turn that on.
