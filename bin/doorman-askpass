@@ -21,7 +21,7 @@ fail() {
 
 . "$here/doorman-lib.sh"
 # Claude Code signals the Bash call's processes when a turn is interrupted or it exits.
-trap 'doorman_done; fail "doorman: the Bash command ended"' HUP INT TERM
+trap 'doorman_done; fail "doorman: the Bash command ended, so its sudo was not run."' HUP INT TERM
 doorman_ask password
 
 if [ "$DOORMAN_STATUS" = ok ]; then

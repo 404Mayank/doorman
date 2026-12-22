@@ -5,10 +5,8 @@ export type PromptView = {
   kind: 'approve' | 'password'
   /** What sudo was given, after `sudo`. */
   argv: string[]
-  /** The Bash command, when the request matched one. */
+  /** The command Claude ran, when the request matched one. Without it, the pane asks for the approval. */
   command?: string
-  /** The person ran it, with `!`. */
-  isTyped?: boolean
   /** Every sudo the classifier listed in that command, each as its words after `sudo`. */
   sudos: string[][]
   expiresAt: number
@@ -17,6 +15,8 @@ export type PromptView = {
   waiting: number
   /** A password is remembered (D15) and may be sent, so Approve needs no typing. False on the last try before a lock. */
   isPasswordHeld: boolean
+  /** The allowSubagents option. */
+  allowsSubagents: boolean
   /** For a password prompt: the real sudo asking, verified through /proc. */
   sudoPid?: number
   /** pam_faillock locks the account until then, or until `faillock --reset` is run. */

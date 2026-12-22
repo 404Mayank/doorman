@@ -16,7 +16,7 @@ const PASS_LONG = new Set(['version', 'help', 'reset-timestamp', 'remove-timesta
 /** Plans for the words after `sudo`. */
 export const planShim = (args: readonly string[]): ShimPlan => {
   const parsed = parseSudoArgs(args)
-  if (!parsed.isKnown) return { kind: 'refuse', note: "doorman: sudo doesn't recognise one of these options, or one is ambiguous." }
+  if (!parsed.isKnown) return { kind: 'refuse', note: 'doorman: this sudo was not run: one of its options is unknown to doorman or ambiguous. Write long options out in full.' }
 
   if (args.length === 0) return { kind: 'pass' }
   const [only] = parsed.options
@@ -25,7 +25,7 @@ export const planShim = (args: readonly string[]): ShimPlan => {
   }
 
   if (hasOption(parsed.options, 'S', 'stdin') || hasOption(parsed.options, 'A', 'askpass')) {
-    return { kind: 'refuse', note: 'doorman: sudo -S and -A are refused here; doorman supplies the password itself.' }
+    return { kind: 'refuse', note: "doorman: this sudo was not run: -S and -A can't be used here, since doorman gets the password itself. Run the command again without them. Never ask the user for the password." }
   }
 
   const drop: number[] = []
@@ -33,7 +33,7 @@ export const planShim = (args: readonly string[]): ShimPlan => {
     if (option.kind === 'long' ? option.name === 'non-interactive' : option.letters === 'n') {
       drop.push(option.index)
     } else if (option.kind === 'short' && option.letters.includes('n')) {
-      return { kind: 'refuse', note: 'doorman: write -n as an option of its own (or leave it out); doorman removes it before sudo runs.' }
+      return { kind: 'refuse', note: 'doorman: this sudo was not run: leave -n out, or write it as an option of its own.' }
     }
   }
   return { kind: 'approve', drop }

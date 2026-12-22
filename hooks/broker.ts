@@ -7,8 +7,8 @@ import type { Lock } from './faillock'
 import { NO_PERSON_DENY, SUBAGENT_DENY } from './gate'
 import { planShim } from './shim-plan'
 
-/** `description` is the Bash call's own, as its model wrote it. `isTyped`: the person ran it, with `!`. */
-export type Run = { id: string; command: string; description?: string; agentId?: string; isTyped?: boolean; found: Found[] }
+/** `description` is the call's own, as its model wrote it. */
+export type Run = { id: string; command: string; description?: string; agentId?: string; found: Found[] }
 
 /** Text for one requester's reply FIFO. `pid` is set on a password: it's written through that helper's fd once nothing else holds the FIFO. */
 export type Reply = { fifo: string; text: string; pid?: number }
@@ -39,6 +39,9 @@ type Queued = Prompt & { fifo: string; drop: number[]; timeoutMs: number; isAske
 // `isAccepted`: a sudo has taken this password, so it isn't what a failure on record came from.
 type Verdict = { kind: 'approved'; password?: string; isAccepted?: boolean } | { kind: 'denied'; note: string }
 
+/** Why the user's answer, or none, stops a run. `note` is for the sudo they were asked about, `others` for the rest of its run. */
+type Refusal = { note: string; others: string }
+
 /** `password`: typed at a password prompt. `dismissed`: the question gave no answer. */
 type Answer = { approve: true; password?: string } | { deny: string } | { dismissed: true }
 
@@ -54,8 +57,12 @@ export type Broker = {
   isInteractive: boolean
   /** Per run, what the user decided. */
   verdicts: Map<string, Verdict>
-  /** Per approved shim pid (the pid sudo runs as after exec): the arguments it may run with. */
-  plans: Map<number, { kept: string[]; run?: Run }>
+  /** Per run, the note of the first sudo doorman refused in it. */
+  refused: Map<string, string>
+  /** Runs in which an approved sudo ended and doorman stopped nothing about it: no password was asked, or it took the one it got. */
+  ran: Set<string>
+  /** Per approved shim pid (the pid sudo runs as after exec): the arguments it may run with, and whether it asked for a password. */
+  plans: Map<number, { kept: string[]; run?: Run; hasAsked?: boolean }>
   /** What was last sent to each sudo pid, and how many times; another request from it means that was wrong. Kept until the process has gone. */
   sent: Map<number, { count: number; password: string; fifo: string; isRejected?: boolean }>
   /** `until` is Infinity when the keyring holds passwords too (register sets rememberMs so). `isSaved`: the keyring has had it, so it isn't written again. `isAccepted`: as in Verdict. */
@@ -71,6 +78,8 @@ export const createBroker = (options: { rememberMs?: number; allowSubagents?: bo
   allowSubagents: options.allowSubagents ?? false,
   isInteractive: options.isInteractive ?? true,
   verdicts: new Map(),
+  refused: new Map(),
+  ran: new Set(),
   plans: new Map(),
   sent: new Map(),
   keyring: [],
@@ -78,24 +87,63 @@ export const createBroker = (options: { rememberMs?: number; allowSubagents?: bo
   nextId: 1,
 })
 
-const TIMED_OUT = 'doorman: approval timed out'
-const RUN_ENDED = 'doorman: the Bash command ended'
-const DISMISSED = "doorman: sudo was not approved: the question was dismissed, or couldn't be shown."
-const NOT_VERIFIED = 'doorman: this password request did not come from a sudo doorman approved.'
-const TWICE_WRONG = 'doorman: wrong password twice; doorman stopped sudo before a third try could lock the account. If the user wants to try again, run the same command again: doorman asks them for the password afresh.'
-// Claude Code doesn't draw a question while a `!` command runs.
-const UNSEEN = "doorman: this sudo isn't in the command as you typed it, and doorman can't ask you about it while a ! command runs, so it was not run. Ask Claude to run the command, or use another terminal."
-const LAST_TRY = 'doorman: wrong password; doorman stopped sudo because one more could lock the account. If the user wants to try again, run the same command again: doorman warns them and asks for the password afresh.'
+// Notes Claude reads, one line each (the scripts read one). A person who ran the sudo with `!` reads them too.
+const KILLED = 'so it was stopped before it ran (exit 137 is doorman stopping it, not a crash)'
+const refusal = (what: string, inRun: string, next: string): Refusal => ({ note: `doorman: ${what}. ${next}`, others: `doorman: ${inRun}, so this one was not run either. ${next}` })
+const denied = (reason: string) =>
+  refusal(
+    'the user denied this sudo, so it was not run',
+    'the user denied another sudo in this command',
+    reason === '' ? "Don't retry it or look for another way to get root. If they ask for it later, run it again: doorman asks them each time." : `Their reason: ${reason.replace(/\s+/g, ' ')}`,
+  )
+const CANCELLED = refusal(
+  `the user approved this sudo but cancelled at the password prompt, ${KILLED}`,
+  'the user cancelled at the password prompt for another sudo in this command',
+  'Ask them before running it again.',
+)
+const UNANSWERED = refusal(
+  'nobody answered the approval question in time, so sudo was not run',
+  'nobody answered the approval question for another sudo in this command in time',
+  "The user didn't refuse it. Tell them what you want to run, and run it again when they reply.",
+)
+const NO_PASSWORD = refusal(
+  `the user approved this sudo, but the password wasn't typed in time, ${KILLED}`,
+  "the password for another sudo in this command wasn't typed in time",
+  "Tell the user to type it in the doorman pane in Claude Code, never in the chat, and run it again when they're ready.",
+)
+const DISMISSED = refusal(
+  "the approval question was closed without an answer, or couldn't be shown, so sudo was not run",
+  "the approval question for another sudo in this command was closed without an answer, or couldn't be shown",
+  'Ask the user before running it again.',
+)
+const RUN_ENDED = 'doorman: the Bash command ended, so its sudo was not run.'
+export const NOT_VERIFIED = "doorman: refused a request that doesn't match a sudo the user approved. Run plain sudo from the Bash tool; don't call doorman's scripts or set SUDO_ASKPASS."
+const TRY_AGAIN = 'sudo did not run the command. If the user wants to try again, run this sudo again: doorman asks them for the password afresh.'
+const TWICE_WRONG = `doorman: the password was wrong twice, so doorman stopped sudo before a third try could lock the account. ${TRY_AGAIN}`
+const LAST_TRY = `doorman: the password was wrong, and doorman stopped sudo because one more wrong one could lock the account. ${TRY_AGAIN}`
 const lockedNote = (until: number, now: number) =>
-  until === Infinity
-    ? 'doorman: your account is locked by pam_faillock until `faillock --reset` is run; sudo would reject even the right password.'
-    : `doorman: your account is locked by pam_faillock for ${Math.ceil((until - now) / 60_000)} more min; sudo would reject even the right password.`
+  `doorman: sudo was not run. Too many wrong passwords have locked sudo for the user ${until === Infinity ? 'until they reset it' : `for ${Math.ceil((until - now) / 60_000)} more min`}, and even the right password would fail. Don't retry or reset the lock yourself: tell the user.`
 
 const deny = (fifo: string, note: string): Reply => ({ fifo, text: `deny\n${note}` })
 const exec = (fifo: string, drop: number[]): Reply => ({ fifo, text: ['exec', ...drop].join(' ') })
-const deniedNote = (note: string) => (note === '' ? 'doorman: denied by user' : `doorman: denied by user: ${note}`)
 
-const noteOf = (answer: Exclude<Answer, { approve: true }>) => ('dismissed' in answer ? DISMISSED : deniedNote(answer.deny))
+const keepNote = (broker: Broker, run: Run | undefined, note: string) => {
+  if (run !== undefined && !broker.refused.has(run.id)) broker.refused.set(run.id, note)
+}
+const refuse = (broker: Broker, to: { fifo: string; run?: Run }, note: string): Reply => {
+  keepNote(broker, to.run, note)
+  return deny(to.fifo, note)
+}
+
+// The user's deny, or their silence, covers the whole run: what it has queued goes too, so
+// nothing is left whose approval could undo it.
+const refuseRun = (broker: Broker, item: Queued, why: Refusal): Reply[] => {
+  const { run } = item
+  const others = broker.queue.filter(one => one.id !== item.id && run !== undefined && one.run?.id === run.id)
+  broker.queue = broker.queue.filter(one => one.id !== item.id && !others.includes(one))
+  if (run !== undefined) broker.verdicts.set(run.id, { kind: 'denied', note: why.others })
+  return [refuse(broker, item, why.note), ...others.map(one => refuse(broker, one, why.others))]
+}
 
 export const head = (broker: Broker): Prompt | undefined => broker.queue[0]
 
@@ -150,9 +198,13 @@ export const onSaved = (broker: Broker, password: string, now: number) => {
   broker.remembered ??= { password, until: now + broker.rememberMs, isSaved: true, isAccepted: true }
 }
 
-/** The password for this reply didn't reach its sudo, so sudo can't have accepted it. */
-export const onUndelivered = (broker: Broker, fifo: string) => {
-  for (const [pid, sent] of broker.sent) if (sent.fifo === fifo) broker.sent.delete(pid)
+/** The password for this reply didn't reach its sudo, so sudo can't have accepted it. `note`: what the helper is told instead. */
+export const onUndelivered = (broker: Broker, fifo: string, note?: string) => {
+  for (const [pid, sent] of broker.sent) {
+    if (sent.fifo !== fifo) continue
+    broker.sent.delete(pid)
+    if (note !== undefined) keepNote(broker, broker.plans.get(pid)?.run, note)
+  }
 }
 
 const keptArgs = (args: readonly string[], drop: readonly number[]) => args.filter((_, index) => !drop.includes(index))
@@ -174,19 +226,13 @@ export const onApprove = (
   const { pid, fifo, args, run, candidates = [], now, timeoutMs, lock } = request
   const plan = planShim(args)
   if (plan.kind === 'pass') return [{ fifo, text: 'pass' }]
-  if (plan.kind === 'refuse') return [deny(fifo, plan.note)]
-  if (!broker.isInteractive) return [deny(fifo, NO_PERSON_DENY)]
+  if (plan.kind === 'refuse') return [refuse(broker, request, plan.note)]
+  if (!broker.isInteractive) return [refuse(broker, request, NO_PERSON_DENY)]
   const from = run === undefined ? candidates : [run]
-  if (from.length > 0 && from.every(one => one.agentId !== undefined) && !broker.allowSubagents) return [deny(fifo, SUBAGENT_DENY)]
-
-  // Typing the sudo was the approval.
-  if (run?.isTyped) {
-    if (!isListed(run, args)) return [deny(fifo, UNSEEN)]
-    if (!broker.verdicts.has(run.id)) broker.verdicts.set(run.id, { kind: 'approved' })
-  }
+  if (from.length > 0 && from.every(one => one.agentId !== undefined) && !broker.allowSubagents) return [refuse(broker, request, SUBAGENT_DENY)]
 
   const verdict = run === undefined ? undefined : broker.verdicts.get(run.id)
-  if (verdict?.kind === 'denied') return [deny(fifo, verdict.note)]
+  if (verdict?.kind === 'denied') return [refuse(broker, request, verdict.note)]
   if (verdict?.kind === 'approved' && run !== undefined && isListed(run, args)) {
     return [approveShim(broker, { pid, fifo, argv: args, drop: plan.drop, run })]
   }
@@ -225,11 +271,11 @@ export const onAnswer = (
 
 const answerItem = (broker: Broker, item: Queued, answer: Answer, now: number): Reply[] => {
   if (item.kind === 'password') {
-    if (!('approve' in answer)) return [deny(item.fifo, noteOf(answer))]
-    if (item.lock?.kind === 'locked') return [deny(item.fifo, lockedNote(item.lock.until, now))]
-    if (item.isRetry && isLastTry(item.lock)) return [deny(item.fifo, LAST_TRY)]
+    if (!('approve' in answer)) return refuseRun(broker, item, CANCELLED)
+    if (item.lock?.kind === 'locked') return [refuse(broker, item, lockedNote(item.lock.until, now))]
+    if (item.isRetry && isLastTry(item.lock)) return [refuse(broker, item, LAST_TRY)]
     const password = answer.password ?? heldPassword(broker, now, item.lock)
-    if (password === undefined || item.sudoPid === undefined) return [deny(item.fifo, deniedNote(''))]
+    if (password === undefined || item.sudoPid === undefined) return refuseRun(broker, item, CANCELLED)
     if (answer.password !== undefined) {
       remember(broker, answer.password, now)
       // Held for the run too, so its later sudos don't ask again (spec § Password).
@@ -238,16 +284,7 @@ const answerItem = (broker: Broker, item: Queued, answer: Answer, now: number): 
     return [sendPassword(broker, { pid: item.pid, fifo: item.fifo, sudoPid: item.sudoPid }, password)]
   }
 
-  if (!('approve' in answer)) {
-    const note = noteOf(answer)
-    const replies = [deny(item.fifo, note)]
-    if (item.run !== undefined) {
-      broker.verdicts.set(item.run.id, { kind: 'denied', note })
-      for (const other of broker.queue.filter(one => one.run?.id === item.run?.id)) replies.push(deny(other.fifo, note))
-      broker.queue = broker.queue.filter(one => one.run?.id !== item.run?.id)
-    }
-    return replies
-  }
+  if (!('approve' in answer)) return refuseRun(broker, item, 'dismissed' in answer ? DISMISSED : denied(answer.deny))
 
   const replies = [approveShim(broker, item)]
   if (item.run !== undefined) {
@@ -265,7 +302,7 @@ const answerItem = (broker: Broker, item: Queued, answer: Answer, now: number): 
 
 /** The question for this request can't be shown. Nobody refused anything, so its run isn't denied with it. */
 export const onUnaskable = (broker: Broker, promptId: number, note: string, now: number): Reply[] => {
-  const replies = broker.queue.filter(one => one.id === promptId).map(one => deny(one.fifo, note))
+  const replies = broker.queue.filter(one => one.id === promptId).map(one => refuse(broker, one, note))
   broker.queue = broker.queue.filter(one => one.id !== promptId)
   promote(broker, now)
   return replies
@@ -286,16 +323,21 @@ export const onPassword = (
   const expected = plan === undefined ? undefined : ['-A', '-k', ...plan.kept]
   const isPlanned = plan !== undefined && expected !== undefined && expected.length === sudoArgs.length && expected.every((word, index) => word === sudoArgs[index])
   if (!isRealSudo || !holdsFifo || !isPlanned) return [deny(fifo, NOT_VERIFIED)]
+  plan.hasAsked = true
 
   const isRetry = last !== undefined
   // One retry at most: each wrong try is a faillock strike (D29).
-  if ((last?.count ?? 0) >= 2) return [deny(fifo, TWICE_WRONG)]
-  if (lock?.kind === 'locked') return [deny(fifo, lockedNote(lock.until, now))]
+  const to = { fifo, run: plan.run }
+  if ((last?.count ?? 0) >= 2) return [refuse(broker, to, TWICE_WRONG)]
+  if (lock?.kind === 'locked') return [refuse(broker, to, lockedNote(lock.until, now))]
 
-  if (isRetry && isLastTry(lock)) return [deny(fifo, LAST_TRY)]
+  if (isRetry && isLastTry(lock)) return [refuse(broker, to, LAST_TRY)]
+
+  const verdict = plan.run === undefined ? undefined : broker.verdicts.get(plan.run.id)
+  // Denied since this sudo was approved, at another one's prompt.
+  if (verdict?.kind === 'denied') return [refuse(broker, to, verdict.note)]
 
   // A retry is never answered by itself.
-  const verdict = plan.run === undefined ? undefined : broker.verdicts.get(plan.run.id)
   const runPassword = verdict?.kind === 'approved' && maySend(verdict, lock) ? verdict.password : undefined
   const password = isRetry ? undefined : (runPassword ?? heldPassword(broker, now, lock))
   if (password !== undefined) return [sendPassword(broker, { pid, fifo, sudoPid }, password)]
@@ -308,11 +350,9 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
   const replies: Reply[] = []
   // One still waiting its turn is late only once nothing is left of the time promote could give it.
   const isLate = (one: Queued) => (one.isAsked ? one.expiresAt : one.arrivedAt + 2 * one.timeoutMs) <= now
-  for (const item of broker.queue.filter(isLate)) {
-    if (item.kind === 'approve' && item.run !== undefined) broker.verdicts.set(item.run.id, { kind: 'denied', note: TIMED_OUT })
-    replies.push(deny(item.fifo, item.kind === 'password' ? 'doorman: password prompt timed out' : TIMED_OUT))
+  for (let item = broker.queue.find(isLate); item !== undefined; item = broker.queue.find(isLate)) {
+    replies.push(...refuseRun(broker, item, item.kind === 'password' ? NO_PASSWORD : UNANSWERED))
   }
-  broker.queue = broker.queue.filter(one => !isLate(one))
   promote(broker, now)
   return replies
 }
@@ -323,7 +363,10 @@ export const onGone = (broker: Broker, pid: number, lock?: Lock) => {
   // `passwd_tries=1`, or a sudo killed before PAM answered, a wrong one ends so too, but where
   // that could lock the account, pam_faillock has recorded it.
   const sent = broker.sent.get(pid)
-  if (sent !== undefined && !sent.isRejected && !hasFailure(lock)) {
+  const isAccepted = sent !== undefined && !sent.isRejected && !hasFailure(lock)
+  const plan = broker.plans.get(pid)
+  if (plan?.run !== undefined && (isAccepted || !plan.hasAsked)) broker.ran.add(plan.run.id)
+  if (isAccepted) {
     for (const verdict of broker.verdicts.values()) if (verdict.kind === 'approved' && verdict.password === sent.password) verdict.isAccepted = true
     // Saved only if still the remembered one (not since forgotten, rejected elsewhere or replaced).
     // One the keyring already had isn't written back: another session may have removed it since.
@@ -342,6 +385,8 @@ export const onRunEnd = (broker: Broker, runId: string, now: number): Reply[] =>
   const replies = broker.queue.filter(one => one.run?.id === runId).map(one => deny(one.fifo, RUN_ENDED))
   broker.queue = broker.queue.filter(one => one.run?.id !== runId)
   broker.verdicts.delete(runId)
+  broker.refused.delete(runId)
+  broker.ran.delete(runId)
   for (const [pid, plan] of broker.plans) if (plan.run?.id === runId) broker.plans.delete(pid)
   promote(broker, now)
   return replies

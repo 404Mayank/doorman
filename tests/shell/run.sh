@@ -228,7 +228,7 @@ run_cases() {
   start=$(date +%s)
   $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e"
   status=$?
-  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "isn't running" "$tmp/e" && [ $(($(date +%s) - start)) -le 1 ]
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "doorman has stopped, so sudo was not run" "$tmp/e" && [ $(($(date +%s) - start)) -le 1 ]
   check 'a dead listener denies at once' $?
   teardown
 }

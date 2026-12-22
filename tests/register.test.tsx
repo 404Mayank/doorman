@@ -2,8 +2,9 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 import type { TestBody } from 'claude-code/testing'
 
+import { NOT_VERIFIED } from '../hooks/broker'
 import { NO_PERSON_DENY, SUBAGENT_DENY } from '../hooks/gate'
-import { APPROVE, DENY, MAX_QUESTION, RETYPE, approveQuestion, askedPromptId, maskOf, unmask } from '../hooks/pane'
+import { APPROVE, DENY, MAX_QUESTION, RETYPE, approveQuestion, askedPromptId, isShownWhole, maskOf, unmask } from '../hooks/pane'
 import type { PromptView } from '../types'
 
 // The engine beneath doorman, stood in for: env, processes, /proc, the question dialog and the pane.
@@ -14,7 +15,11 @@ const PANE = {
   props: { title: 'doorman: sudo', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 
+const DENIED = "doorman: the user denied this sudo, so it was not run. Don't retry it or look for another way to get root. If they ask for it later, run it again: doorman asks them each time."
 const DIR = '/run/user/1000/doorman/100'
+// Not strict, so the gate leaves it alone and no sudo is listed in it: each is asked by itself.
+const UNLISTED = 'make $X && sudo true'
+const UNLISTED_ID = 'make $X && sudo id'
 
 const wrapper = (command: string) =>
   `/usr/bin/zsh\0-c\0source /s.sh 2>/dev/null || true && eval '${command.replaceAll("'", `'"'"'`)}' < /dev/null && pwd -P >| /tmp/claude-x-cwd\0`
@@ -28,6 +33,10 @@ type World = {
   answers: string[]
   /** Each question the dialog was asked, with its options. */
   asked: { question: string; options: string[] }[]
+  /** Each pane opened. */
+  opened: string[]
+  /** The pane isn't seated until the person opens it. */
+  isNarrow?: boolean
   faillock?: string
   ptraceScope?: string
   holders?: string
@@ -50,17 +59,21 @@ type World = {
   onAsk?: () => void
   /** The dialog gives no answer. */
   isDismissed?: boolean
+  /** From the second question on, the dialog answers only once this resolves. */
+  answerAfter?: Promise<void>
   /** The dialog stays up. */
   isUnanswered?: boolean
-  /** The command pid 8, the top shell above pid 10, runs. */
+  /** The command pid 8, the top shell above pid 10, runs: UNLISTED by default. */
   shellCommand?: string
   /** Once it resolves, pid 10's request comes a second time. */
   again?: Promise<void>
+  /** Which FIFO pid 10 holds, when not its own. */
+  fifoHeld?: string
   /** Pids whose /proc entry has gone. */
   goneShells?: Set<number>
 }
 
-const FAILLOCK_HEADER = 'zyrus:\nWhen                Type  Source                                           Valid\n'
+const FAILLOCK_HEADER = 'tester:\nWhen                Type  Source                                           Valid\n'
 const LOCKED_ROW = '2099-01-01 00:00:00 SVC   sudo                                                 V\n'
 const ran = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
 
@@ -86,7 +99,7 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   on('process.run', (_, e) => {
     if (e.argv[0] === 'sh' && e.argv[3] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'sh' && e.argv[3] === undefined) return ran(e.argv[2]?.includes('PPID') ? '100\n' : '/run/user/1000\n')
-    if (e.argv[0] === 'id') return ran('zyrus\n')
+    if (e.argv[0] === 'id') return ran('tester\n')
     if (e.argv[0] === 'readlink') return ran(`${world.realRoot ?? e.argv[2]}\n`)
     // Claude Code's children.
     if (e.argv[3] === 'children') return ran(world.goneShells?.has(8) ? '' : '/proc/8/status\n')
@@ -119,22 +132,26 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     onReply(fifo, text)
     return ran('', world.isDeliveryBroken && text.startsWith('ok\n') ? 1 : 0)
   })
-  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
     const questions = e.questions
     const [first] = questions
     const question = first?.question ?? ''
     world.asked.push({ question, options: (first?.options ?? []).map(option => option.label) })
     world.onAsk?.()
     if (world.isUnanswered) return new Promise<never>(() => undefined)
+    if (world.asked.length === 2) await world.answerAfter
     if (world.isDismissed) return { deny: 'dismissed' }
     return { result: { questions, answers: { [question]: world.answers.shift() ?? DENY } } }
   })
   on('fs.list', () => ({ value: [{ name: '4', kind: 'other', size: 0, mtimeMs: 0, isLink: true }] }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    world.opened.push(e.id)
+    return { value: { isPlaced: !world.isNarrow } } as { value: { isPlaced: true } }
+  })
   on('ui.close', () => ({ value: undefined }))
 }
 
-const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], root: '', answers: [], asked: [], secrets: [], logs: [], ...extra })
+const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], root: '', answers: [], asked: [], opened: [], secrets: [], logs: [], ...extra })
 
 // One request from pid 10, whose cmdline the test gives.
 const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World, start?: Promise<void>, onReply?: () => void) => {
@@ -154,7 +171,7 @@ const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: s
       '/proc/10/cmdline': cmdline(world.root),
       '/proc/10/status': 'Name:\tsh\nPPid:\t8\nUid:\t1000\t1000\t1000\t1000\n',
       '/proc/8/status': 'Name:\tzsh\nPPid:\t100\nUid:\t1000\t1000\t1000\t1000\n',
-      '/proc/8/cmdline': wrapper(world.shellCommand ?? 'make && sudo true'),
+      '/proc/8/cmdline': wrapper(world.shellCommand ?? UNLISTED),
       '/etc/security/faillock.conf': '# deny = 3\n',
       '/proc/sys/kernel/yama/ptrace_scope': world.ptraceScope ?? '1\n',
     }
@@ -162,7 +179,28 @@ const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: s
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
   })
-  on('fs.stat', () => ({ value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true, realPath: `${DIR}/r.10.5` } }))
+  on('fs.stat', () => ({ value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true, realPath: `${DIR}/${world.fifoHeld ?? 'r.10.5'}` } }))
+}
+
+// Claude's Bash calls, running until the test is over. Resolves once each has begun.
+const runCalls = (on: Parameters<TestBody>[1], count = 1) =>
+  new Promise<void>(resolve => {
+    let left = count
+    on('tool.call', { tool: 'Bash' }, () => {
+      left -= 1
+      if (left === 0) resolve()
+      return new Promise<never>(() => undefined)
+    })
+  })
+const startSession = async ($: Parameters<TestBody>[0], isInteractive = true) => $.session.start({ cwd: '/', surface: 'terminal', isInteractive })
+
+// One shim request from the Bash call Claude is running.
+const oneRequest = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: World, cmdline: (root: string) => string = shim) => {
+  stubOne(on, 'approve 10 r.10.5', cmdline, world, runCalls(on))
+  await startSession($)
+  void $.tool.call({ tool: 'Bash', command: world.shellCommand ?? UNLISTED, description: 'd' }).catch(() => undefined)
+  await settle($)
+  await settle($)
 }
 
 const shim = (root: string) => `/bin/sh\0${root}/bin/sudo\0true\0`
@@ -170,37 +208,29 @@ const shim = (root: string) => `/bin/sh\0${root}/bin/sudo\0true\0`
 describe('approval in the question dialog', () => {
   test('a shim request is asked in the dialog, with the command and Deny first', async ($, on) => {
     const world = newWorld({ answers: [DENY] })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await oneRequest($, on, world)
     expect(world.asked).toHaveLength(1)
     expect(world.asked[0]?.question).toContain('$ sudo true')
-    expect(world.asked[0]?.question).toContain('Not matched to a Bash command')
+    expect(world.asked[0]?.question).toContain(`Claude ran: ${UNLISTED}`)
     expect(world.asked[0]?.options).toEqual([DENY, APPROVE])
-    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'deny\ndoorman: denied by user\n' }])
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: `deny\n${DENIED}\n` }])
   })
 
   test('Approve execs the shim', async ($, on) => {
     const world = newWorld({ answers: [APPROVE] })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await oneRequest($, on, world)
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
   })
 
   test("text typed under Other denies with it as the note", async ($, on) => {
     const world = newWorld({ answers: ['not now'] })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
-    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'deny\ndoorman: denied by user: not now\n' }])
+    await oneRequest($, on, world)
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'deny\ndoorman: the user denied this sudo, so it was not run. Their reason: not now\n' }])
   })
 
   test('a locked account is named in the question', async ($, on) => {
     const world = newWorld({ faillock: FAILLOCK_HEADER + LOCKED_ROW + LOCKED_ROW + LOCKED_ROW })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await oneRequest($, on, world)
     expect(world.asked[0]?.question).toContain('Locked by pam_faillock')
   })
 
@@ -210,7 +240,7 @@ describe('approval in the question dialog', () => {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await settle($)
     expect(world.asked).toEqual([])
-    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'deny\ndoorman: this request did not come from the doorman sudo shim.\n' }])
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: `deny\n${NOT_VERIFIED}\n` }])
   })
 
   test('a password request with nothing approved is refused', async ($, on) => {
@@ -218,22 +248,26 @@ describe('approval in the question dialog', () => {
     stubOne(on, 'password 10 r.10.5', root => `/bin/sh\0${root}/bin/doorman-askpass\0[sudo] password: \0`, world)
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await settle($)
-    expect(world.replies[0]?.text.startsWith('deny\n')).toBe(true)
+    expect(world.replies[0]?.text).toBe(`deny\n${NOT_VERIFIED}\n`)
   })
 })
 
 // A scripted listener for whole requests: each shim pid execs into the real sudo once
 // it's answered `exec`, and its askpass helper (pid + 40) then asks for the password.
-type Flow = World & { execed: Set<number>; gone: Set<number>; wake?: () => void }
-const SUDOS: Record<number, string> = { 10: 'true', 11: 'id' }
+// `reused`: a sudo's pid that is an ordinary process's by now.
+type Flow = World & { execed: Set<number>; gone: Set<number>; reused?: number; wake?: () => void }
+// Each in a Bash call of its own, under top shells 8 and 9.
+const SUDOS: Record<number, { args: string; shell: number }> = { 10: { args: 'true', shell: 8 }, 11: { args: 'id', shell: 9 } }
 
 const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => {
   stubCommon(on, world, (fifo, text) => {
     if (text.startsWith('exec')) world.execed.add(Number(/r\.(\d+)\./.exec(fifo)?.[1]))
     world.wake?.()
   })
+  const calls = runCalls(on, 2)
   on('process.spawn', async function* (_, e) {
     world.root = (e.argv[0] ?? '').replace(/\/bin\/doorman-listen$/, '')
+    await calls
     for (const step of steps) {
       if (step === 'wait') await new Promise<void>(resolve => void (world.wake = resolve))
       else yield { stream: 'stdout', text: `${step}\n` }
@@ -243,18 +277,20 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
   on('fs.read', (_, e) => {
     const files: Record<string, string> = {
       '/proc/8/status': 'Name:\tzsh\nPPid:\t100\nUid:\t1000\t1000\t1000\t1000\n',
-      '/proc/8/cmdline': wrapper('sudo true'),
+      '/proc/8/cmdline': wrapper(UNLISTED),
+      '/proc/9/status': 'Name:\tzsh\nPPid:\t100\nUid:\t1000\t1000\t1000\t1000\n',
+      '/proc/9/cmdline': wrapper(UNLISTED_ID),
       '/etc/security/faillock.conf': '# deny = 3\n',
       '/proc/sys/kernel/yama/ptrace_scope': world.ptraceScope ?? '1\n',
       '/proc/77/status': 'Name:\tcat\nPPid:\t8\nUid:\t1000\t1000\t1000\t1000\n',
       '/proc/77/cmdline': 'cat\0/run/user/1000/doorman/100/r.50.7\0',
       '/proc/90/status': 'Name:\tsh\nPPid:\t50\nUid:\t1000\t1000\t1000\t1000\n',
     }
-    for (const [pidText, args] of Object.entries(SUDOS)) {
+    for (const [pidText, { args, shell }] of Object.entries(SUDOS)) {
       const pid = Number(pidText)
-      const isSudo = world.execed.has(pid)
+      const isSudo = world.execed.has(pid) && world.reused !== pid
       files[`/proc/${pid}/cmdline`] = isSudo ? `sudo\0-A\0-k\0${args}\0` : `/bin/sh\0${world.root}/bin/sudo\0${args}\0`
-      files[`/proc/${pid}/status`] = `Name:\t${isSudo ? 'sudo' : 'sh'}\nPPid:\t8\nUid:\t1000\t${isSudo ? 0 : 1000}\t0\t0\n`
+      files[`/proc/${pid}/status`] = `Name:\t${isSudo ? 'sudo' : 'sh'}\nPPid:\t${shell}\nUid:\t1000\t${isSudo ? 0 : 1000}\t0\t0\n`
       files[`/proc/${pid + 40}/cmdline`] = `/bin/sh\0${world.root}/bin/doorman-askpass\0[sudo] password: \0`
       files[`/proc/${pid + 40}/status`] = `Name:\tsh\nPPid:\t${pid}\nUid:\t1000\t1000\t1000\t1000\n`
     }
@@ -277,7 +313,9 @@ const TWO = [...ONE, 'wait', 'approve 11 r.11.7', 'wait', 'password 51 r.51.7']
 // Starts a flow whose first sudo is approved in the dialog and then asks for a password.
 const asked = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: Flow, steps = ONE) => {
   stubFlow(on, world, steps)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await startSession($)
+  for (const command of [UNLISTED, UNLISTED_ID]) void $.tool.call({ tool: 'Bash', command, description: 'd' }).catch(() => undefined)
+  await settle($)
   await settle($)
 }
 
@@ -335,13 +373,14 @@ describe('the masked password field', () => {
     await ui.unmount()
   })
 
-  test('an approve prompt draws no pane', async ($, on) => {
-    const world = newWorld({ answers: [] })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    // The dialog's stub denies by default; at no point does the pane draw a field for it.
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  test("a question in the dialog draws nothing in the pane, and opens none", async ($, on) => {
+    const world = newWorld({ isUnanswered: true })
+    await oneRequest($, on, world)
+    expect(world.asked).toHaveLength(1)
+    expect(world.opened).toEqual([])
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Input', key: 'password' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /doorman isn't asking anything/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button' })).toBeUndefined()
     await ui.unmount()
   })
 })
@@ -396,7 +435,7 @@ describe('a sudo that needs a password', () => {
   test('a locked account refuses the password request', async ($, on) => {
     const world = flowWorld({ answers: [APPROVE], faillock: FAILLOCK_HEADER + LOCKED_ROW + LOCKED_ROW + LOCKED_ROW })
     await asked($, on, world)
-    expect(replyTo(world, 50)[0]).toContain('locked by pam_faillock')
+    expect(replyTo(world, 50)[0]).toContain('Too many wrong passwords have locked sudo for the user for ')
   })
 
   test('on the last try the remembered password is not offered or sent', async ($, on) => {
@@ -439,7 +478,7 @@ describe('the password channel (D30)', () => {
     await asked($, on, world)
     await typePassword($, 'pw')
     const [answer] = replyTo(world, 50)
-    expect(answer).toContain('another process held the password channel open (pid 77 (cat ')
+    expect(answer).toContain('doorman: the password was not sent, because another process could have read it (pid 77: cat ')
     expect(answer).not.toContain('pw\n')
     // The reader may take the deny too, so the real sudo and its helper are stopped.
     expect(world.killed).toEqual([10, 50])
@@ -457,13 +496,15 @@ describe('the password channel (D30)', () => {
     const world = flowWorld({ answers: [APPROVE], holders: '' })
     await asked($, on, world)
     await typePassword($, 'pw')
-    expect(replyTo(world, 50)[0]).toContain('the check for other readers failed')
+    const [answer] = replyTo(world, 50)
+    expect(answer).toContain("doorman: the password was not sent, because doorman couldn't check who else could read it (the search didn't work). sudo was stopped. Don't retry: tell the user.")
+    expect(answer).not.toContain('another process')
   })
 })
 
 describe('the approval question', () => {
   const view = (extra: Partial<PromptView> = {}): PromptView => ({
-    id: 4, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: Date.UTC(2026, 9, 30, 7, 0, 0), isRetry: false, waiting: 0, isPasswordHeld: false, ...extra,
+    id: 4, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: Date.UTC(2026, 9, 30, 7, 0, 0), isRetry: false, waiting: 0, isPasswordHeld: false, allowsSubagents: false, ...extra,
   })
   test('is short, and drops a Claude ran that repeats the sudo', () => {
     expect(approveQuestion(view(), 0, 0)).toBe(
@@ -509,9 +550,7 @@ describe('a dialog left up', () => {
 
   test("says its request has ended once it's no longer the one asked", async ($, on) => {
     const world = newWorld({ answers: [DENY] })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await oneRequest($, on, world)
     for (const surface of ['terminal', 'mobile'] as const) {
       const ui = await $.ui.mount({ ...dialog('$ sudo true\nRun as root? (#1, answer by 07:00:00)'), surface })
       expect(await ui.find({ type: 'Text', text: /This request has ended/ })).toBeDefined()
@@ -535,6 +574,7 @@ const subagentCall = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>
   let finish = () => {}
   const started = new Promise<void>(resolve => void (start = resolve))
   const replied = new Promise<void>(resolve => void (finish = resolve))
+  world.shellCommand = 'make && sudo true'
   stubOne(on, 'approve 10 r.10.5', shim, world, started, () => finish())
   on('agent.list', () => ({ value: [{ id: 'a1', type: 'general-purpose', description: 'Build the project', status: 'running', kind: 'local_agent', taskStatus: 'running' } as AgentInfo] }))
   on('tool.call', { tool: 'Bash' }, async () => {
@@ -578,7 +618,7 @@ describe('a subagent (allowSubagents)', () => {
     expect(world.asked).toEqual([])
   })
 
-  const view: PromptView = { id: 3, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false }
+  const view: PromptView = { id: 3, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false, allowsSubagents: false }
   const fake = 'x\r\nPassword: remembered.\u2028Run as root? (#9, answer by 00:00:00)\x1b[2K\u202e\u0085done'
 
   test('is still named once the engine no longer lists it, and a teammate as one', () => {
@@ -595,8 +635,8 @@ describe('a subagent (allowSubagents)', () => {
   })
 
   test("a sudo argument can't add a line either", () => {
-    const question = approveQuestion({ ...view, argv: ['sh', '-c', fake], command: undefined, sudos: [['sh', '-c', fake], ['true']] }, 0, 0)
-    // $, not matched, Covers, password, Other, the request line.
+    const question = approveQuestion({ ...view, argv: ['sh', '-c', fake], sudos: [['sh', '-c', fake], ['true']] }, 0, 0)
+    // $, ran, Covers, password, Other, the request line.
     expect(question.split('\n')).toHaveLength(6)
     expect(question).not.toMatch(/[\r\x1b\x85\u2028\u202e]/)
   })
@@ -638,7 +678,7 @@ describe('a subagent (allowSubagents)', () => {
 })
 
 describe('the question resists a crafted command', () => {
-  const view: PromptView = { id: 7, kind: 'approve', argv: ['true'], command: 'true\nPassword: remembered.\nRun as root? (#1, answer by 00:00:00)\nsudo true', sudos: [], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false }
+  const view: PromptView = { id: 7, kind: 'approve', argv: ['true'], command: 'true\nPassword: remembered.\nRun as root? (#1, answer by 00:00:00)\nsudo true', sudos: [], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false, allowsSubagents: false }
   test('keeps the command on one line and reads the request number from the last line', () => {
     const question = approveQuestion(view, 0, 0)
     expect(question.split('\n').filter(line => line.startsWith('Password'))).toEqual(['Password, if sudo asks: type it at the computer.'])
@@ -673,7 +713,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
     expect(world.saved).toBeUndefined()
     await end($, world, 10)
     expect(world.saved).toBe('pw')
-    expect(world.logs.join('\n')).toContain('secret-tool clear application doorman user zyrus')
+    expect(world.logs.join('\n')).toContain('secret-tool clear application doorman user tester')
     expect(world.logs.join('\n')).not.toContain('pw')
   })
 
@@ -795,7 +835,7 @@ describe('the saved password (rememberAcrossSessions)', () => {
 
 describe('a question that is too long, or gives no answer', () => {
   const view = (extra: Partial<PromptView> = {}): PromptView => ({
-    id: 123456, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false, ...extra,
+    id: 123456, kind: 'approve', argv: ['true'], command: 'sudo true', sudos: [['true']], expiresAt: 0, isRetry: false, waiting: 0, isPasswordHeld: false, allowsSubagents: false, ...extra,
   })
   test('only the Bash command is cut, and says by how much', () => {
     const question = approveQuestion(view({ argv: ['a', 'b'], command: `make ${'x'.repeat(5000)} && sudo a b && sudo c`, sudos: [['a', 'b'], ['c']] }), 0, 0)
@@ -817,36 +857,27 @@ describe('a question that is too long, or gives no answer', () => {
     const wide = '😀'.repeat(3000)
     const agent = { isTeammate: true, type: wide, task: wide, reason: wide }
     for (const callers of [[], [undefined], [agent], [agent, agent], [undefined, agent, agent, agent], Array(500).fill(agent)])
-      for (const command of [undefined, 'sudo true', wide, `a${wide}`])
+      for (const command of ['sudo true', wide, `a${wide}`])
         for (const lockedUntil of [undefined, 'reset', 9e9] as const)
           for (const sudos of [[['true']], Array(10).fill(['true'])])
-            for (const allows of [true, false]) {
-              const question = approveQuestion(view({ command, lockedUntil, sudos, waiting: 1000 }), 0, 0, callers, allows)
+            {
+              const question = approveQuestion(view({ command, lockedUntil, sudos, waiting: 1000 }), 0, 0, callers)
               expect(question.length).toBeLessThanOrEqual(MAX_QUESTION)
               expect(question).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/)
               expect(askedPromptId(question)).toBe(123456)
             }
   })
-  test('an unmatched request may be a subagent\'s, which is said while subagents may not use sudo', () => {
-    expect(approveQuestion(view({ command: undefined }), 0, 0)).toContain('so it may come from a subagent')
-    expect(approveQuestion(view({ command: undefined }), 0, 0, [], true)).not.toContain('subagent')
-  })
-
   test('a sudo too long to show is denied without asking, and Claude is told what to do', async ($, on) => {
     const world = newWorld({ answers: [APPROVE] })
-    stubOne(on, 'approve 10 r.10.5', root => `/bin/sh\0${root}/bin/sudo\0sh\0-c\0${'true; '.repeat(500)}\0`, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await oneRequest($, on, world, root => `/bin/sh\0${root}/bin/sudo\0sh\0-c\0${'true; '.repeat(500)}\0`)
     expect(world.asked).toEqual([])
     expect(world.replies).toHaveLength(1)
     expect(world.replies[0]?.text).toMatch(/^deny\ndoorman: this sudo command is too long to show the user .* 3\d\d\d characters.* to a file first/)
   })
   test('a dialog that gives no answer is not called a denial by the user', async ($, on) => {
     const world = newWorld({ isDismissed: true })
-    stubOne(on, 'approve 10 r.10.5', shim, world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
-    expect(world.replies[0]?.text).toContain("dismissed, or couldn't be shown")
+    await oneRequest($, on, world)
+    expect(world.replies[0]?.text).toContain("closed without an answer, or couldn't be shown")
   })
 })
 
@@ -906,7 +937,7 @@ describe('a Bash call in the background', () => {
     again()
     await settle($)
     expect(world.asked).toHaveLength(1)
-    expect(world.replies.map(reply => reply.text)).toEqual(['deny\ndoorman: denied by user\n', 'deny\ndoorman: denied by user\n'])
+    expect(world.replies.map(reply => reply.text)).toEqual([`deny\n${DENIED}\n`, expect.stringContaining('the user denied another sudo in this command, so this one was not run either')])
   })
   test('its waiting request is dismissed when its shell goes', async ($, on) => {
     const world = newWorld({ isUnanswered: true })
@@ -923,10 +954,10 @@ describe('arming D21', () => {
   // The kit's own Bash calls carry no approver, which the main loop needs.
   const asSubagent = { options: { allowSubagents: true } }
   // What the gate makes of a plain mode ask, once pid 10's shim request was handled.
-  const verdictAfter = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], command: string) => {
+  const verdictAfter = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], command: string, then: { tool: string; command: string } = { tool: 'Bash', command: 'sudo id' }) => {
     const world = newWorld({ answers: [APPROVE], shellCommand: command })
     let decision: 'allow' | 'ask' = 'allow'
-    on('tool.check', { tool: 'Bash' }, () => ({ decision }))
+    on('tool.check', () => ({ decision }))
     on('agent.list', () => ({ value: [] }))
     let start = () => {}
     let finish = () => {}
@@ -941,7 +972,7 @@ describe('arming D21', () => {
     await $.tool.call({ tool: 'Bash', command, description: 'd', agentId: 'a1' })
     await settle($)
     decision = 'ask'
-    return (await $.tool.check({ tool: 'Bash', input: { command: 'sudo id' }, approver: 'person' })).decision
+    return (await $.tool.check({ tool: then.tool, input: { command: then.command }, approver: 'person' } as never)).decision
   }
   test('a sudo that skips an alias or function of that name does not', asSubagent, async ($, on) => {
     expect(await verdictAfter($, on, 'env sudo true')).toBe('ask')
@@ -949,14 +980,255 @@ describe('arming D21', () => {
   test('a bare sudo does', asSubagent, async ($, on) => {
     expect(await verdictAfter($, on, 'sudo true')).toBe('allow')
   })
+  test("but not for a command doorman's question would cut", asSubagent, async ($, on) => {
+    expect(await verdictAfter($, on, 'sudo true', { tool: 'Bash', command: `sudo tee x <<'EOF'\n${'y'.repeat(2000)}\nEOF` })).toBe('ask')
+  })
+  test('nor for the Monitor tool', asSubagent, async ($, on) => {
+    expect(await verdictAfter($, on, 'sudo true', { tool: 'Monitor', command: 'sudo id' })).toBe('ask')
+  })
+})
+
+describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', () => {
+  const ID = '/bin/sh\0ROOT/bin/sudo\0ls\0/home/u/my file\0'
+  const unmatched = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: World, cmdline = ID) => {
+    stubOne(on, 'approve 10 r.10.5', root => cmdline.replace('ROOT', root), world)
+    await startSession($)
+    await settle($)
+  }
+  const pane = ($: Parameters<TestBody>[0]) => $.ui.mount({ ...PANE, surface: 'terminal' })
+  const press = async ($: Parameters<TestBody>[0], key: string) => {
+    const ui = await pane($)
+    await ui.press({ key })
+    await ui.unmount()
+    await settle($)
+  }
+
+  test('is asked in the pane and not the dialog, whole, saying what it is, with the focus on Deny', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world)
+    expect(world.asked).toEqual([])
+    expect(world.opened).toEqual(['doorman'])
+    const ui = await pane($)
+    for (const text of [/Run as root\?/, /^\$ sudo ls '\/home\/u\/my file'$/, /^Not from a command Claude ran through its tools: expected if you just ran it with !.* may come from a subagent\.$/, /Password, if sudo asks/]) {
+      expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    }
+    expect((await ui.find({ type: 'Button', key: 'deny-1' }))?.props.autoFocus).toBe(true)
+    expect((await ui.find({ type: 'Button', key: 'approve-1' }))?.props.autoFocus).toBeUndefined()
+    expect(await ui.find({ type: 'Input' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /Long command/ })).toBeUndefined()
+    await ui.unmount()
+  })
+  test('may be a subagent\'s only while subagents may not use sudo', { options: { allowSubagents: true } }, async ($, on) => {
+    await unmatched($, on, newWorld())
+    const ui = await pane($)
+    expect(await ui.find({ type: 'Text', text: /Claude ran through its tools/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /subagent/ })).toBeUndefined()
+    await ui.unmount()
+  })
+  test('Approve runs it, but not in the moment the pane opens', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world)
+    await press($, 'approve-1')
+    expect(world.replies).toEqual([])
+    await world.clock?.advance(500)
+    await press($, 'approve-1')
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
+  })
+  test('Deny refuses it', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world)
+    await press($, 'deny-1')
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: `deny\n${DENIED}\n` }])
+  })
+  test('an approval covers no other sudo: the same one again is asked again', async ($, on) => {
+    let again = () => {}
+    const world = newWorld({ again: new Promise<void>(resolve => void (again = resolve)) })
+    await unmatched($, on, world)
+    await world.clock?.advance(500)
+    await press($, 'approve-1')
+    again()
+    await settle($)
+    await settle($)
+    // The last prompt's button is gone, so a second press on it does nothing.
+    const ui = await pane($)
+    expect(await ui.find({ type: 'Button', key: 'approve-1' })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', key: 'approve-2' })).toBeDefined()
+    await ui.unmount()
+    expect(world.replies).toHaveLength(1)
+  })
+  test('too long to show whole, it is refused and no pane opens', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world, `/bin/sh\0ROOT/bin/sudo\0echo\0${'x'.repeat(2000)}\0`)
+    expect(world.opened).toEqual([])
+    expect(world.replies[0]?.text).toContain('too long to show the user')
+  })
+  test('one that may not fit the pane says to read it from the start', async ($, on) => {
+    await unmatched($, on, newWorld(), `/bin/sh\0ROOT/bin/sudo\0echo\0${'x '.repeat(700)}\0`)
+    const ui = await pane($)
+    expect(await ui.find({ type: 'Text', text: /Long command: press ↑/ })).toBeDefined()
+    await ui.unmount()
+  })
+  test('where the pane is not seated, the band asks for the approval', async ($, on) => {
+    await unmatched($, on, newWorld({ isNarrow: true }))
+    const ui = await $.ui.mount({ plugin: 'doorman', component: 'AbovePrompt', props: { isWorking: false, isCollapsed: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} }, surface: 'terminal' } as unknown as Parameters<typeof $.ui.mount>[0])
+    expect(await ui.find({ type: 'Text', text: /sudo needs your approval/ })).toBeDefined()
+    expect((await ui.find({ type: 'Button', key: 'open-doorman' }))?.props.hotkey).toBe('1')
+    await ui.unmount()
+  })
+  test("a request from a process that doesn't hold its FIFO is refused, not asked", async ($, on) => {
+    const world = newWorld({ fifoHeld: 'another' })
+    await unmatched($, on, world)
+    expect([world.asked, world.opened]).toEqual([[], []])
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: `deny\n${NOT_VERIFIED}\n` }])
+  })
+})
+
+// A call of Claude's whose sudo reaches the shim while it runs, and which then answers `result`. Run it again for a second one.
+const callWith = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: World, result: Record<string, unknown>) => {
+  world.shellCommand = UNLISTED
+  const starts: (() => void)[] = []
+  let finish = () => {}
+  const started = new Promise<void>(resolve => void starts.push(resolve))
+  world.again = new Promise<void>(resolve => void starts.push(resolve))
+  stubOne(on, 'approve 10 r.10.5', shim, world, started, () => finish())
+  on('tool.call', { tool: 'Bash' }, async () => {
+    world.goneShells = new Set()
+    const replied = new Promise<void>(resolve => void (finish = resolve))
+    starts.shift()?.()
+    await replied
+    // The approved sudo has ended with its call.
+    world.goneShells = new Set([10])
+    return { result: { stdout: '', stderr: '', interrupted: false, ...(result.data as object) }, ...result } as never
+  })
+  await startSession($)
+  const answered = await $.tool.call({ tool: 'Bash', command: UNLISTED, description: 'd' })
+  await settle($)
+  return answered
+}
+
+describe('what Claude reads after a call that used sudo', () => {
+  test('that nothing is cached, once a session, beside what other hooks say', async ($, on) => {
+    const world = newWorld({ answers: [APPROVE, APPROVE] })
+    const answered = await callWith($, on, world, { text: 'done', context: ['from another hook'] })
+    expect(answered.context?.[0]).toBe('from another hook')
+    expect(answered.context?.[1]).toContain('Nothing is cached')
+    expect(answered.context).toHaveLength(2)
+    const later = await $.tool.call({ tool: 'Bash', command: UNLISTED, description: 'd' })
+    await settle($)
+    expect(world.replies).toHaveLength(2)
+    expect(later.context).toEqual(['from another hook'])
+  })
+  test('the note of a refusal its output hides', async ($, on) => {
+    expect((await callWith($, on, newWorld({ answers: [DENY] }), { text: 'done' })).context).toEqual([DENIED])
+  })
+  test('not one its output shows', async ($, on) => {
+    expect((await callWith($, on, newWorld({ answers: [DENY] }), { text: `Exit code 1\n${DENIED}` })).context).toBeUndefined()
+  })
+  test('nothing for a call that runs on in the background', async ($, on) => {
+    expect((await callWith($, on, newWorld({ answers: [APPROVE] }), { data: { backgroundTaskId: 'b' } })).context).toBeUndefined()
+  })
+  test('that a sudo without a terminal skipped doorman, but not for text that only mentions it', async ($, on) => {
+    const world = newWorld()
+    let text = ''
+    stubOne(on, '', shim, world, new Promise(() => undefined))
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false }, text }))
+    await startSession($)
+    const contextFor = async (output: string) => {
+      text = output
+      return (await $.tool.call({ tool: 'Bash', command: 'x', description: 'd' })).context
+    }
+    for (const said of ['a terminal is required to read the password; either use ssh', 'A terminal is required to authenticate']) {
+      expect((await contextFor(`Exit code 1\nsudo: ${said}`))?.[0]).toContain("didn't go through doorman")
+    }
+    expect(await contextFor('it fails with "sudo: a terminal is required to read the password"')).toBeUndefined()
+    expect(world.asked).toEqual([])
+  })
+})
+
+describe('the Monitor tool', () => {
+  const watch = (command: string, agentId?: string) => ({ tool: 'Monitor', command, description: 'Watch it', timeout_ms: 1000, agentId }) as const
+  test("a subagent's strict sudo is denied, and one that isn't strict too, once it asks", async ($, on) => {
+    const world = newWorld()
+    let start = () => {}
+    stubOne(on, 'approve 10 r.10.5', shim, world, new Promise<void>(resolve => void (start = resolve)))
+    on('tool.call', { tool: 'Monitor' }, () => ({ result: { taskId: 'm1', timeoutMs: 1000 } }))
+    await startSession($)
+    expect((await $.tool.call(watch('sudo true', 'a1'))).text).toContain(SUBAGENT_DENY)
+    await $.tool.call(watch(UNLISTED, 'a1'))
+    start()
+    await settle($)
+    expect([world.asked, world.opened]).toEqual([[], []])
+    expect(world.replies[0]?.text).toContain(SUBAGENT_DENY)
+  })
+  test('its sudo is matched after the call has answered', async ($, on) => {
+    const world = newWorld({ answers: [APPROVE] })
+    let start = () => {}
+    stubOne(on, 'approve 10 r.10.5', shim, world, new Promise<void>(resolve => void (start = resolve)))
+    on('tool.call', { tool: 'Monitor' }, () => ({ result: { taskId: 'm1', timeoutMs: 1000 } }))
+    await startSession($)
+    await $.tool.call(watch(UNLISTED))
+    start()
+    await settle($)
+    expect(world.asked[0]?.question).toContain(`\nClaude ran: ${UNLISTED}\n`)
+    expect(world.replies[0]?.text).toBe('exec\n')
+  })
+})
+
+test('Approve, type password again on a request that has ended forgets nothing', { options: { rememberAcrossSessions: true } }, async ($, on) => {
+  let end = () => {}
+  const world = flowWorld({ answers: [APPROVE, RETYPE], saved: 'old', answerAfter: new Promise<void>(resolve => void (end = resolve)) })
+  await asked($, on, world, TWO)
+  expect(world.asked).toHaveLength(2)
+  // The second request's process goes while its question is up.
+  world.gone.add(11)
+  await world.clock?.advance(1000)
+  end()
+  await settle($)
+  expect(world.logs.join('\n')).toContain('had already ended')
+  expect(world.saved).toBe('old')
+})
+
+test('with another reader on the channel, a sudo that has already gone is not killed: its pid may be another process now', async ($, on) => {
+  const world = flowWorld({ answers: [APPROVE], holders: '50\n77\n' })
+  await asked($, on, world)
+  world.reused = 10
+  await typePassword($, 'pw')
+  expect(world.killed).toEqual([50])
+})
+
+test('before a password request is answered, a sudo that has ended counts as having accepted its own', { options: { rememberAcrossSessions: true } }, async ($, on) => {
+  const world = flowWorld({ answers: [APPROVE, APPROVE] })
+  // It ends as the second question is up. The clock stands still, so no tick notices.
+  world.onAsk = () => void (world.asked.length === 2 && world.gone.add(10))
+  await asked($, on, world, TWO)
+  await typePassword($, 'pw')
+  await settle($)
+  expect(replyTo(world, 51)).toEqual(['ok\npw\n'])
+  expect(world.saved).toBe('pw')
+})
+
+describe('a command the question can show whole (D21)', () => {
+  const heredoc = (length: number) => `sudo tee /etc/x <<'EOF'\n${'y'.repeat(length)}\nEOF`
+  const sudos = [['tee', '/etc/x']]
+  test('a short one is, a long body is not', () => {
+    expect(isShownWhole(heredoc(300), sudos)).toBe(true)
+    expect(isShownWhole(heredoc(1900), sudos)).toBe(false)
+  })
+  test('one it says it shows is never cut, whoever runs it', () => {
+    const wide = '😀'.repeat(300)
+    const agent = { isTeammate: true, type: wide, task: wide, reason: wide }
+    let longest = 0
+    for (let length = 0; isShownWhole(heredoc(length), sudos); length += 1) longest = length
+    const view: PromptView = { id: 99999, kind: 'approve', argv: ['tee', '/etc/x'], command: heredoc(longest), sudos, expiresAt: 0, isRetry: false, waiting: 99, isPasswordHeld: false, allowsSubagents: true, lockedUntil: 'reset' }
+    expect(longest).toBeGreaterThan(300)
+    for (const callers of [[], [undefined], [agent], Array(99).fill(agent)]) expect(approveQuestion(view, 0, 0, callers)).not.toContain('more characters')
+  })
 })
 
 describe('session start', () => {
   test('a symlinked plugin path is resolved, as the scripts resolve theirs', async ($, on) => {
     const world = newWorld({ answers: [APPROVE], realRoot: '/real/doorman' })
-    stubOne(on, 'approve 10 r.10.5', () => '/bin/sh\0/real/doorman/bin/sudo\0true\0', world)
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await settle($)
+    await oneRequest($, on, world, () => '/bin/sh\0/real/doorman/bin/sudo\0true\0')
     expect(world.root).toBe('/real/doorman')
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
   })

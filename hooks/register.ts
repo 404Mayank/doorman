@@ -1,7 +1,7 @@
 import { atom, update } from 'claude-code'
 import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
-import { createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
+import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
@@ -9,7 +9,7 @@ import { hasFailure, isLastTry, lockState, parseFaillock, parseFaillockConf } fr
 import type { FaillockConf, Lock } from './faillock'
 import { decideAfter, decideBefore } from './gate'
 import { clearArgv, lookupArgv, probeArgv, readLookup, storeArgv } from './keyring'
-import { APPROVE, DENY, MAX_QUESTION, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
+import { APPROVE, DENY, MAX_QUESTION, RETYPE, approveQuestion, askOptions, focusKey, forgetTyped, isInPane, isShownWhole, PANE, paneOptions, registerUi, unmatchedLines } from './pane'
 import type { Subagent } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
 import { evalText, matchRuns } from './runs'
@@ -32,14 +32,14 @@ type Io = {
   now: () => Promise<number>
   agents: () => Promise<AgentInfo[]>
   setView: (view: PromptView | null, now: number) => Promise<void>
-  open: () => Promise<boolean>
+  open: (view: PromptView) => Promise<boolean>
   close: () => Promise<void>
   ask: (question: string, options: { options: string[]; header: string }) => Promise<string>
   log: (text: string) => void
   warn: (text: string) => void
 }
 
-// Running Bash calls, for matching a sudo request to the command it came from. `topPid`: its
+// Running Bash and Monitor calls, for matching a sudo request to the command it came from. `topPid`: its
 // top shell, once a request matched it. A background call's stays until that shell has gone.
 type Call = Omit<Run, 'id'> & { topPid?: number; isBackground?: boolean }
 const running = new Map<string, Call>()
@@ -59,28 +59,32 @@ let savedLookup: Promise<void> | undefined
 let utcOffsetMs = 0
 // A verified shim request from a matched sudo-only run proves a bare `sudo` reaches the shim.
 let hasSeenShim = false
-// Whether Claude Code's prompt is in shell mode, where Enter runs a `!` command.
-let isShellMode = false
-// The password prompt the pane shows, and the approve prompt last put to the dialog.
-let shownPromptId: number | undefined
+// The loops (undefined: the main one) already told, after a sudo ran, how doorman works.
+const told = new Set<string | undefined>()
+// The prompt the pane shows and since when, and the approve prompt last put to the user.
+let shown: { id: number; at: number } | undefined
 let askedPromptId: number | undefined
+// A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its prompt opened is ignored.
+const SETTLE_MS = 500
 // The last one-word prompt held back, for the password prompt then up. It may be the password.
 let heldBack: { text: string; at: number } | undefined
 
 // Before a password goes out: removes the FIFO's path, so nothing new can open it by
-// name, then names any process but the helper and its watchdog that already holds it.
+// name, then looks for any process but the helper and its watchdog that already holds it.
 // Claude's Bash runs as the user and could otherwise read it (docs/spec.md § Request protocol).
-const otherHolder = async (fifo: string, helper: number): Promise<string | undefined> => {
+// Answers why the password can't go out.
+const channelFault = async (fifo: string, helper: number): Promise<string | undefined> => {
   if (io === undefined || context === undefined) return 'doorman is not running'
+  const unchecked = (why: string) => `doorman couldn't check who else could read it (${why})`
   const removed = await io.run(['rm', '-f', fifo]).catch(() => undefined)
-  if (removed?.exitCode !== 0) return "its path couldn't be removed"
+  if (removed?.exitCode !== 0) return unchecked("its pipe couldn't be removed")
   const scan = await io.run([`${context.root}/bin/doorman-holders`, fifo], { timeoutMs: 5000 }).catch(() => undefined)
   const holders = (scan?.stdout ?? '').split('\n').filter(line => line !== '').map(Number)
   // The helper always holds its FIFO, so a scan that misses it didn't work (no GNU find, say).
-  if (!holders.includes(helper)) return 'the check for other readers failed'
+  if (!holders.includes(helper)) return unchecked("the search didn't work")
   for (const pid of holders) {
     if (pid === helper || (await parentOf(pid, io.read)) === helper) continue
-    return `pid ${pid} (${(await cmdlineOf(pid))?.join(' ').slice(0, 80) ?? 'gone'})`
+    return `another process could have read it (pid ${pid}: ${(await cmdlineOf(pid))?.join(' ').replace(/\s+/g, ' ').slice(0, 80) ?? 'gone'})`
   }
   return undefined
 }
@@ -156,15 +160,16 @@ const send = async (replies: readonly Reply[]) => {
       await reply(one.fifo, one.text)
       continue
     }
-    const other = await otherHolder(one.fifo, one.pid)
-    if (other === undefined) {
+    const fault = await channelFault(one.fifo, one.pid)
+    if (fault === undefined) {
       if ((await reply(one.fifo, one.text, one.pid))?.exitCode !== 0) onUndelivered(broker, one.fifo)
       continue
     }
     // Before the deny: it makes the helper kill sudo, which must not read as acceptance.
-    onUndelivered(broker, one.fifo)
-    warn(`another process could read the password, so it wasn't sent: ${other}.`)
-    await reply(one.fifo, `deny\ndoorman: another process held the password channel open (${other}), so the password was not sent.`, one.pid)
+    const note = `doorman: the password was not sent, because ${fault}. sudo was stopped. Don't retry: tell the user.`
+    onUndelivered(broker, one.fifo, note)
+    warn(`the password was not sent, because ${fault}.`)
+    await reply(one.fifo, `deny\n${note}`, one.pid)
     await stopAsker(one.pid)
   }
 }
@@ -177,6 +182,16 @@ const lockNow = async (now: number): Promise<Lock | undefined> => {
   const argv = ['sh', '-c', 'PATH=$PATH:/usr/sbin exec faillock "$@"', 'faillock', ...(conf.dir === undefined ? [] : ['--dir', conf.dir]), '--user', user]
   const result = await io.run(argv, { env: { TZ: 'UTC0' }, timeoutMs: 2000 }).catch(() => undefined)
   return result?.exitCode === 0 ? lockState(parseFaillock(result.stdout), conf, now) : undefined
+}
+
+// The words after `sudo` of each one listed.
+const sudosOf = (found: readonly Found[]) => found.filter(one => one.kind === 'sudo').map(one => one.words.slice(1))
+
+// Never shown in part, so not asked at all.
+const refuseTooLong = async (promptId: number, length: number, now: number) => {
+  const note = `doorman: this sudo command is too long to show the user for approval (the question would take ${length} characters, and ${MAX_QUESTION} fit), so it was not run. Split it into shorter commands, or write long content to a file first and use that file in a short sudo command. Tell the user what is in the file.`
+  await send(onUnaskable(broker, promptId, note, now))
+  await syncUi()
 }
 
 const syncUi = async () => {
@@ -193,34 +208,32 @@ const syncUi = async () => {
           kind: prompt.kind,
           argv: prompt.argv,
           command: (prompt.run ?? prompt.candidates?.[0])?.command,
-          isTyped: prompt.run?.isTyped,
-          sudos: (prompt.run?.found ?? []).filter(one => one.kind === 'sudo').map(one => one.words.slice(1)),
+          sudos: sudosOf(prompt.run?.found ?? []),
           expiresAt: prompt.expiresAt,
           isRetry: prompt.isRetry,
           waiting: broker.queue.length - 1,
           isPasswordHeld: heldPassword(broker, now, lock) !== undefined,
+          allowsSubagents: broker.allowSubagents,
           sudoPid: prompt.sudoPid,
           // $.state holds JSON, which has no Infinity.
           lockedUntil: lock?.kind !== 'locked' ? undefined : lock.until === Infinity ? 'reset' : lock.until,
           triesLeft: lock?.kind === 'open' && (isLastTry(lock) || hasFailure(lock)) ? lock.left : undefined,
         }
-  await io.setView(view, now)
-  const passwordId = prompt?.kind === 'password' ? prompt.id : undefined
-  if (passwordId !== shownPromptId) {
-    forgetTyped(passwordId)
-    heldBack = undefined
-  }
-  if (passwordId === undefined) {
-    if (shownPromptId !== undefined) await io.close()
-    shownPromptId = undefined
-  } else if (passwordId !== shownPromptId) {
-    shownPromptId = passwordId
-    await io.open()
-  }
-  if (view?.kind === 'approve' && view.id !== askedPromptId) {
+  const inPane = view !== null && isInPane(view) ? view : undefined
+  const isNew = view?.kind === 'approve' && view.id !== askedPromptId
+  if (isNew) {
     askedPromptId = view.id
-    void askApproval(view, prompt?.run === undefined ? (prompt?.candidates ?? []) : [prompt.run], now)
+    const length = inPane === undefined ? 0 : unmatchedLines(inPane, now).join('\n').length
+    if (length > MAX_QUESTION) return refuseTooLong(view.id, length, now)
   }
+  await io.setView(view, now)
+  if (inPane?.id !== shown?.id) {
+    forgetTyped(inPane?.id)
+    heldBack = undefined
+    shown = inPane === undefined ? undefined : { id: inPane.id, at: now }
+    await (inPane === undefined ? io.close() : io.open(inPane))
+  }
+  if (isNew && inPane === undefined) void askApproval(view, prompt?.run === undefined ? (prompt?.candidates ?? []) : [prompt.run], now)
 }
 
 // Who to name in the question for each call: a subagent or teammate, or undefined for the main loop.
@@ -240,18 +253,14 @@ const subagentsOf = async (runs: readonly Run[]): Promise<(Subagent | undefined)
 // It rejects for a dismissal and for a dialog that couldn't be shown, told apart only by its message.
 const askApproval = async (view: PromptView, runs: readonly Run[], now: number) => {
   if (io === undefined) return
-  const question = approveQuestion(view, now, utcOffsetMs, await subagentsOf(runs), broker.allowSubagents)
-  if (question.length > MAX_QUESTION) {
-    const note = `doorman: this sudo command is too long to show the user for approval (the question would take ${question.length} characters, and ${MAX_QUESTION} fit), so it was not run. Write long content to a file first, then use that file in a short sudo command.`
-    await send(onUnaskable(broker, view.id, note, await io.now()))
-    return syncUi()
-  }
+  const question = approveQuestion(view, now, utcOffsetMs, await subagentsOf(runs))
+  if (question.length > MAX_QUESTION) return refuseTooLong(view.id, question.length, await io.now())
   const answer = await io.ask(question, askOptions(view)).catch(() => undefined)
-  if (answer === RETYPE) onForget(broker)
   const isApproved = answer === APPROVE || answer === RETYPE
   const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : answer === undefined ? { dismissed: true } : { deny: answer === DENY ? '' : answer }, await io.now())
   // Never echo the answer: Other's text could be a mistyped password, and notices are kept in the transcript.
   if (replies.length === 0) io.warn('that sudo request had already ended, so your answer did nothing.')
+  else if (answer === RETYPE) onForget(broker)
   await send(replies)
   await syncUi()
 }
@@ -316,7 +325,7 @@ const handleRequest = async (line: string) => {
 
   if (type === 'approve') {
     const at = cmdline?.indexOf(`${root}/bin/sudo`) ?? -1
-    if (cmdline === undefined || at < 0 || !isHolding) return refuse('doorman: this request did not come from the doorman sudo shim.')
+    if (cmdline === undefined || at < 0 || !isHolding) return refuse(NOT_VERIFIED)
     // So the question can say a password is remembered. Not for what never authenticates.
     if (isKeyring && broker.remembered === undefined && planShim(cmdline.slice(at + 1)).kind === 'approve') {
       await loadSaved()
@@ -340,11 +349,8 @@ const handleRequest = async (line: string) => {
     }
     await send(onApprove(broker, { pid, fifo, args, run, candidates, now, timeoutMs, lock: await lockNow(now) }))
   } else {
-    if (cmdline === undefined || !cmdline.includes(`${root}/bin/doorman-askpass`)) {
-      return refuse('doorman: this request did not come from the doorman askpass helper.')
-    }
-    const sudoPid = await parentOf(pid, read)
-    if (sudoPid === undefined) return refuse('doorman: the sudo behind this request has gone.')
+    const sudoPid = cmdline?.includes(`${root}/bin/doorman-askpass`) ? await parentOf(pid, read) : undefined
+    if (sudoPid === undefined) return refuse(NOT_VERIFIED)
     const sudoArgs = (await cmdlineOf(sudoPid))?.slice(1) ?? []
     const isReal = await isRealSudo(sudoPid, read)
     // An earlier sudo of the run may just have ended, having accepted the password.
@@ -359,6 +365,26 @@ const answer = async (promptId: number, reply: { approve: true; password?: strin
   const now = await io.now()
   await send(onAnswer(broker, promptId, reply, now, await lockNow(now)))
   await syncUi()
+}
+
+// The tools whose `command` runs in a shell under Claude Code.
+const SHELL_TOOLS = ['Bash', 'Monitor'] as const
+
+const HOW_IT_WORKS = 'The user approved this sudo through doorman. Nothing is cached: each new sudo command asks them again, and sudo -n or sudo -v proves nothing. Use plain sudo.'
+const SKIPPED_DOORMAN = "That sudo didn't go through doorman. Run it as plain sudo from the Bash tool. Don't use sudo -S, and don't ask the user for their password."
+
+// What Claude reads after a foreground call's result, `text`, and the user doesn't see.
+const notesAfter = (runId: string, agentId: string | undefined, text: string): string[] => {
+  const notes: string[] = []
+  const refused = broker.refused.get(runId)
+  // Hidden by a `2>/dev/null`, say.
+  if (refused !== undefined && !text.includes(refused)) notes.push(refused)
+  if (refused === undefined && broker.ran.has(runId) && !told.has(agentId)) {
+    told.add(agentId)
+    notes.push(HOW_IT_WORKS)
+  }
+  if (context !== undefined && /^sudo: .*a terminal is required to /im.test(text)) notes.push(SKIPPED_DOORMAN)
+  return notes
 }
 
 export const register: Register = (on, options) => {
@@ -418,12 +444,12 @@ export const register: Register = (on, options) => {
         await update($, nowState, () => now)
         await update($, promptState, () => view)
       },
-      open: async () => {
-        const opened = await $.ui.open(PANE_OPTIONS)
+      open: async view => {
+        const opened = await $.ui.open(paneOptions(view))
         await update($, placedState, () => opened.isPlaced)
         // autoFocus acts only when the pane takes the keyboard; a pane already holding
-        // it keeps its ring where it was (Deny, say), so put it on the password field.
-        void $.ui.focus({ requestId: PANE, key: 'password' }).catch(() => undefined)
+        // it keeps its ring where it was (Deny, say), so put it where this prompt starts.
+        void $.ui.focus({ requestId: PANE, key: focusKey(view) }).catch(() => undefined)
         return opened.isPlaced
       },
       ask: (question, options) => $.ui.ask(question, options),
@@ -474,21 +500,6 @@ export const register: Register = (on, options) => {
     return started
   })
 
-  // A `!` command raises no tool.call and shows in no event before it ends, but its Enter does.
-  // It's recorded as a background call: nothing tells when it ends but its shell.
-  on('ui.render', { component: 'PromptHint' }, ($, e, next) => {
-    isShellMode = e.props.isShellMode === true
-    return next(e)
-  })
-  on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
-    if (isShellMode && e.action === 'chat:submit') {
-      const command = (await $.prompt.read()).text.trim()
-      await endBackgroundOf(command)
-      running.set(`typed:${await $.clock.now()}`, { command, isTyped: true, isBackground: true, found: classify(command).found })
-    }
-    return next(e)
-  }).catch(($, e, next) => next(e))
-
   // A password typed while doorman's prompt lacked the keyboard lands in Claude's input box.
   // While a password is wanted, a one-word prompt from the composer is held back once;
   // sending the same one again within 30 s sends it.
@@ -501,39 +512,53 @@ export const register: Register = (on, options) => {
     return { drop: "doorman is waiting for your sudo password, and this one-word message may be it, so it wasn't sent. Type the password in doorman's prompt; to send this to Claude, send it again." }
   })
 
-  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+  on('tool.check', { tool: SHELL_TOOLS }, async ($, e, next) => {
     const command = (e.input as { command?: unknown }).command
     if (typeof command !== 'string') return next(e)
+    const classification = classify(command)
     const situation = {
-      classification: classify(command),
+      classification,
       agentId: e.agentId,
       approver: e.approver,
       allowsSubagents: broker.allowSubagents,
       isInteractive: broker.isInteractive,
       ceiling: e.ceiling,
       isArmed: hasSeenShim,
+      isShownWhole: isShownWhole(command, sudosOf(classification.found)),
     }
     const early = decideBefore(situation)
     if (early !== undefined) return early
-    return decideAfter(situation, await next(e))
+    const verdict = await next(e)
+    return e.tool === 'Bash' ? decideAfter(situation, verdict) : verdict
   }).catch(($, e, next) => next(e))
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
+    // A Monitor can watch a WebSocket instead.
+    if (e.command === undefined) return next(e)
     await endBackgroundOf(e.command)
     const call: Call = { command: e.command, description: e.description, agentId: e.agentId, found: classify(e.command).found }
     running.set(e.tool_use_id, call)
     try {
       const answered = await next(e)
       // Started in the background or moved there: the call has answered, but its shell runs on.
-      call.isBackground = (answered.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId !== undefined
-      return answered
+      const result = answered.isError ? undefined : (answered.result as { backgroundTaskId?: string; taskId?: string } | undefined)
+      call.isBackground = (e.tool === 'Monitor' ? result?.taskId : result?.backgroundTaskId) !== undefined
+      if (call.isBackground || answered.deny !== undefined) return answered
+      // An approved sudo of this call has gone by now, which tells whether it ran.
+      if (broker.verdicts.get(e.tool_use_id)?.kind === 'approved') await dropGone()
+      const notes = notesAfter(e.tool_use_id, e.agentId, answered.text ?? '')
+      return notes.length === 0 ? answered : { ...answered, context: [...(answered.context ?? []), ...notes] }
     } finally {
       if (!call.isBackground) await endCall(e.tool_use_id, await $.clock.now())
     }
   })
 
   registerUi(on, {
-    approve: (promptId, password) => answer(promptId, { approve: true, password }),
+    approve: async (promptId, password) => {
+      if (io === undefined || shown?.id !== promptId) return
+      if (head(broker)?.kind === 'approve' && (await io.now()) - shown.at < SETTLE_MS) return
+      await answer(promptId, { approve: true, password })
+    },
     deny: promptId => answer(promptId, { deny: '' }),
     forget: async () => {
       onForget(broker)
