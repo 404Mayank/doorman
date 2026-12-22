@@ -27,6 +27,15 @@ describe('approve requests', () => {
     expect(replies).toEqual([])
     expect(head(broker)?.run?.agentId).toBe('a1')
   })
+  test('one of several identical calls is asked on its own, unless only subagents ran them', () => {
+    const two = (...agentIds: (string | undefined)[]) => agentIds.map(agentId => run('sudo true', agentId))
+    const { broker } = approve(undefined, { run: undefined, candidates: two(undefined, 'a1') })
+    expect(head(broker)).toMatchObject({ kind: 'approve', candidates: [{}, { agentId: 'a1' }] })
+    onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
+    expect(approve(broker, { pid: 11, run: undefined, candidates: two(undefined, 'a1') }).replies).toEqual([])
+    expect(approve(undefined, { run: undefined, candidates: two('a1', 'a2') }).replies[0]?.text).toContain(SUBAGENT_DENY)
+    expect(approve(createBroker({ allowSubagents: true }), { run: undefined, candidates: two('a1', 'a2') }).replies).toEqual([])
+  })
   test('anything else waits for the user', () => {
     const { broker, replies } = approve()
     expect(replies).toEqual([])

@@ -560,12 +560,12 @@ describe('a subagent (allowSubagents)', () => {
   const fake = 'x\r\nPassword: remembered.\u2028Run as root? (#9, answer by 00:00:00)\x1b[2K\u202e\u0085done'
 
   test('is still named once the engine no longer lists it, and a teammate as one', () => {
-    expect(approveQuestion(view, 0, 0, { isTeammate: false })).toContain('\nFrom a subagent that is no longer listed.\nIt gave no reason.\n')
-    expect(approveQuestion(view, 0, 0, { isTeammate: true, type: 'teammate', task: 't' })).toContain('\nFrom a teammate (teammate), task: t\n')
+    expect(approveQuestion(view, 0, 0, [{ isTeammate: false }])).toContain('\nFrom a subagent that is no longer listed\nIt gave no reason.\n')
+    expect(approveQuestion(view, 0, 0, [{ isTeammate: true, type: 'teammate', task: 't' }])).toContain('\nFrom a teammate (teammate), task: t\n')
   })
 
   test("model-written text stays on its line, without control characters", () => {
-    const question = approveQuestion({ ...view, command: fake }, 0, 0, { isTeammate: false, type: fake, task: fake, reason: fake })
+    const question = approveQuestion({ ...view, command: fake }, 0, 0, [{ isTeammate: false, type: fake, task: fake, reason: fake }])
     // $, agent, reason, command, password, Other, the request line.
     expect(question.split('\n')).toHaveLength(7)
     expect(question).not.toMatch(/[\r\x1b\x85\u2028\u202e]/)
@@ -588,8 +588,16 @@ describe('a subagent (allowSubagents)', () => {
     await ui.unmount()
   })
 
+  test('identical commands running at once: each possible caller is named', () => {
+    expect(approveQuestion(view, 0, 0, [undefined, { isTeammate: false, type: 'Explore', task: 'Look around', reason: 'r' }]).split('\n').slice(1, 4)).toEqual([
+      '2 identical commands are running, and this is from one of them. Approving covers only this one.',
+      'Maybe from the main session',
+      'Maybe from a subagent (Explore), task: Look around',
+    ])
+  })
+
   test('the task and reason are bounded, and their padding is collapsed', () => {
-    const question = approveQuestion(view, 0, 0, { isTeammate: false, type: 'Explore', task: 'a'.repeat(500), reason: `b${' '.repeat(500)}c` })
+    const question = approveQuestion(view, 0, 0, [{ isTeammate: false, type: 'Explore', task: 'a'.repeat(500), reason: `b${' '.repeat(500)}c` }])
     expect(question).toContain(`task: ${'a'.repeat(79)}…\n`)
     expect(question).toContain('not checked by doorman: b c\n')
   })

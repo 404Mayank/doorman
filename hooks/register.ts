@@ -12,7 +12,7 @@ import { clearArgv, lookupArgv, probeArgv, readLookup, storeArgv } from './keyri
 import { APPROVE, DENY, RETYPE, approveQuestion, askOptions, forgetTyped, PANE, PANE_OPTIONS, registerUi } from './pane'
 import type { Subagent } from './pane'
 import { isRealSudo, parentOf, splitCmdline, topShell } from './procs'
-import { matchRun } from './runs'
+import { matchRuns } from './runs'
 import { planShim } from './shim-plan'
 import type { PromptView } from '../types'
 
@@ -191,7 +191,7 @@ const syncUi = async () => {
           id: prompt.id,
           kind: prompt.kind,
           argv: prompt.argv,
-          command: prompt.run?.command,
+          command: (prompt.run ?? prompt.candidates?.[0])?.command,
           sudos: (prompt.run?.found ?? []).filter(one => one.kind === 'sudo').map(one => one.words.slice(1)),
           expiresAt: prompt.expiresAt,
           isRetry: prompt.isRetry,
@@ -214,24 +214,27 @@ const syncUi = async () => {
   }
   if (view?.kind === 'approve' && view.id !== askedPromptId) {
     askedPromptId = view.id
-    void askApproval(view, prompt?.run, now)
+    void askApproval(view, prompt?.run === undefined ? (prompt?.candidates ?? []) : [prompt.run], now)
   }
 }
 
-// Who to name in the question when a subagent's or teammate's loop ran the command.
+// Who to name in the question for each call: a subagent or teammate, or undefined for the main loop.
 // The engine drops an agent from its list some time after it ends.
-const subagentOf = async (run: Run | undefined): Promise<Subagent | undefined> => {
-  if (io === undefined || run?.agentId === undefined) return undefined
-  const agent = (await io.agents().catch(() => [])).find(one => one.id === run.agentId)
-  return { isTeammate: agent?.teammateId !== undefined, type: agent?.type, task: agent?.description, reason: run.description }
+const subagentsOf = async (runs: readonly Run[]): Promise<(Subagent | undefined)[]> => {
+  const agents = io === undefined || runs.every(run => run.agentId === undefined) ? [] : await io.agents().catch(() => [])
+  return runs.map(run => {
+    if (run.agentId === undefined) return undefined
+    const agent = agents.find(one => one.id === run.agentId)
+    return { isTeammate: agent?.teammateId !== undefined, type: agent?.type, task: agent?.description, reason: run.description }
+  })
 }
 
 // Approval is Claude Code's own question dialog: it takes the keyboard by itself and
 // reaches Remote Control (docs/gotchas.md § Mod API). The mod can't close it, so an
 // answer after the request ended does nothing. Other's text is the deny note; a dismissal denies.
-const askApproval = async (view: PromptView, run: Run | undefined, now: number) => {
+const askApproval = async (view: PromptView, runs: readonly Run[], now: number) => {
   if (io === undefined) return
-  const question = approveQuestion(view, now, utcOffsetMs, await subagentOf(run))
+  const question = approveQuestion(view, now, utcOffsetMs, await subagentsOf(runs))
   const answer = await io.ask(question, askOptions(view)).catch(() => DENY)
   if (answer === RETYPE) onForget(broker)
   const isApproved = answer === APPROVE || answer === RETYPE
@@ -275,12 +278,11 @@ const handleRequest = async (line: string) => {
     }
     const top = await topShell(pid, claudePid, read)
     const topCmdline = top === undefined ? undefined : await cmdlineOf(top)
-    const calls = [...running].map(([id, call]) => ({ id, command: call.command }))
-    const runId = topCmdline === undefined ? undefined : matchRun(topCmdline, calls)
-    const call = runId === undefined ? undefined : running.get(runId)
-    const run: Run | undefined = runId === undefined || call === undefined ? undefined : { id: runId, ...call }
+    const calls: Run[] = [...running].map(([id, call]) => ({ id, ...call }))
+    const candidates = topCmdline === undefined ? [] : matchRuns(topCmdline, calls)
+    const run = candidates.length === 1 ? candidates[0] : undefined
     if (run !== undefined) hasSeenShim = true
-    await send(onApprove(broker, { pid, fifo, args: cmdline.slice(at + 1), run, now, timeoutMs, lock: await lockNow(now) }))
+    await send(onApprove(broker, { pid, fifo, args: cmdline.slice(at + 1), run, candidates, now, timeoutMs, lock: await lockNow(now) }))
   } else {
     if (cmdline === undefined || !cmdline.includes(`${root}/bin/doorman-askpass`)) {
       return refuse('doorman: this request did not come from the doorman askpass helper.')

@@ -21,6 +21,8 @@ export type Prompt = {
   /** What sudo was given: the words after `sudo`. For a password prompt, the approved ones. */
   argv: string[]
   run?: Run
+  /** With no `run`: the identical running calls it may come from. */
+  candidates?: Run[]
   /** For a password prompt: the real sudo asking. */
   sudoPid?: number
   /** pam_faillock's state when the request arrived, or when the user last answered it, if it was checked. */
@@ -153,13 +155,14 @@ const approveShim = (broker: Broker, item: { pid: number; fifo: string; argv: st
 
 export const onApprove = (
   broker: Broker,
-  request: { pid: number; fifo: string; args: string[]; run?: Run; now: number; timeoutMs: number; lock?: Lock },
+  request: { pid: number; fifo: string; args: string[]; run?: Run; candidates?: Run[]; now: number; timeoutMs: number; lock?: Lock },
 ): Reply[] => {
-  const { pid, fifo, args, run, now, timeoutMs, lock } = request
+  const { pid, fifo, args, run, candidates = [], now, timeoutMs, lock } = request
   const plan = planShim(args)
   if (plan.kind === 'pass') return [{ fifo, text: 'pass' }]
   if (plan.kind === 'refuse') return [deny(fifo, plan.note)]
-  if (run?.agentId !== undefined && !broker.allowSubagents) return [deny(fifo, SUBAGENT_DENY)]
+  const from = run === undefined ? candidates : [run]
+  if (from.length > 0 && from.every(one => one.agentId !== undefined) && !broker.allowSubagents) return [deny(fifo, SUBAGENT_DENY)]
 
   const verdict = run === undefined ? undefined : broker.verdicts.get(run.id)
   if (verdict?.kind === 'denied') return [deny(fifo, verdict.note)]
@@ -167,7 +170,7 @@ export const onApprove = (
     return [approveShim(broker, { pid, fifo, argv: args, drop: plan.drop, run }, verdict.password)]
   }
 
-  broker.queue.push({ id: broker.nextId++, kind: 'approve', pid, fifo, argv: args, drop: plan.drop, run, lock, arrivedAt: now, expiresAt: now + timeoutMs, timeoutMs, isAsked: broker.queue.length === 0, isRetry: false })
+  broker.queue.push({ id: broker.nextId++, kind: 'approve', pid, fifo, argv: args, drop: plan.drop, run, candidates, lock, arrivedAt: now, expiresAt: now + timeoutMs, timeoutMs, isAsked: broker.queue.length === 0, isRetry: false })
   return []
 }
 

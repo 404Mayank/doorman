@@ -62,20 +62,25 @@ export const askedPromptId = (question: string) => {
 /** The subagent or teammate whose command is asked about; `type` and `task` are absent once the engine no longer lists it. */
 export type Subagent = { isTeammate: boolean; type?: string; task?: string; reason?: string }
 
-/** The approval question for Claude Code's dialog: short lines, since it's read on a phone too. */
-export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, agent?: Subagent) => {
+const nounOf = (agent: Subagent) => (agent.isTeammate ? 'teammate' : 'subagent')
+const nameOf = (agent: Subagent) =>
+  agent.type === undefined ? `a ${nounOf(agent)} that is no longer listed` : `a ${nounOf(agent)} (${snippet(agent.type, 40)}), task: ${snippet(agent.task ?? '', 80)}`
+
+/**
+ * The approval question for Claude Code's dialog: short lines, since it's read on a phone too.
+ * `callers`: who ran each Bash call it may come from, undefined for the main loop.
+ */
+export const approveQuestion = (prompt: PromptView, now: number, offsetMs: number, callers: readonly (Subagent | undefined)[] = []) => {
+  const agent = callers.length === 1 ? callers[0] : undefined
   const sudo = `$ ${shellText(['sudo', ...prompt.argv])}`
   const command = prompt.command === undefined ? undefined : oneLine(prompt.command)
-  const noun = agent?.isTeammate ? 'teammate' : 'subagent'
   return [
     sudo,
-    agent === undefined
-      ? undefined
-      : agent.type === undefined
-        ? `From a ${noun} that is no longer listed.`
-        : `From a ${noun} (${snippet(agent.type, 40)}), task: ${snippet(agent.task ?? '', 80)}`,
+    callers.length > 1 ? `${callers.length} identical commands are running, and this is from one of them. Approving covers only this one.` : undefined,
+    ...(callers.length > 1 ? callers.map(one => `Maybe from ${one === undefined ? 'the main session' : nameOf(one)}`) : []),
+    agent === undefined ? undefined : `From ${nameOf(agent)}`,
     agent === undefined ? undefined : agent.reason ? `Its reason, in its own words, not checked by doorman: ${snippet(agent.reason, 160)}` : 'It gave no reason.',
-    command === undefined ? 'Not matched to a Bash command Claude ran: approve only if you expected it.' : command === sudo.slice(2) ? undefined : `${agent === undefined ? 'Claude' : `The ${noun}`} ran: ${command}`,
+    command === undefined ? 'Not matched to a Bash command Claude ran: approve only if you expected it.' : command === sudo.slice(2) ? undefined : `${agent === undefined ? 'Claude' : `The ${nounOf(agent)}`} ran: ${command}`,
     prompt.sudos.length > 1 ? `Covers: ${prompt.sudos.map(words => shellText(['sudo', ...words])).join(' · ')}` : undefined,
     prompt.lockedUntil === undefined
       ? undefined

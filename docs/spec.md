@@ -16,7 +16,7 @@ Residual risks:
 - Any program running as the user can open the pane and receive what is typed, or fake a prompt. The verified asker line helps, but a program timed to imitate sudo can still spoof it.
 - A sudo that skips the shim (an absolute `/usr/bin/sudo`, or a script that resets `PATH`) gets no doorman prompt. Without `SUDO_ASKPASS` (D25) and with no tty, it fails with "a terminal is required" before PAM. If the user's own environment sets `SUDO_ASKPASS`, sudo uses that helper instead.
 - With `allowSubagents` on, a subagent's reason and task are text a model wrote, possibly under prompt injection. The dialog labels the reason as unchecked, keeps each on one bounded line and shows no control characters (§ Approval dialog). A long line still wraps, so its tail can start a screen line.
-- A subagent's and another loop's Bash calls with the identical command, running at once, can't be told apart: the request is unmatched, and the dialog names no subagent.
+- Bash calls with the identical command, running at once, can't be told apart: Claude Code puts nothing per call on the process (checked 2026-12-22, 2.1.355). The dialog names every loop the request may come from. With `allowSubagents` off, it is asked if one of them is the main session.
 - Once an approved sudo has authenticated, sudo's own credential cache lets another sudo in the same Bash run (only that run, [gotchas](./gotchas.md#sudos-credential-cache-stays-inside-one-bash-call-verified-2026-10-27)) skip the password. The shim passes `-k`, so only a sudo that skips the shim can use the cache.
 - A sudo that skips the shim for a `NOPASSWD` command gets no prompt at all.
 - A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. There is none on the dev machine (checked 2026-10-28). D28 arms D21 only after a verified shim request from a matched run, which shows that a bare `sudo` reaches the shim.
@@ -81,7 +81,7 @@ The mod trusts nothing a request says about itself: Claude's Bash runs as the us
 - **Approve `<pid>`:**
   - `/proc/<pid>/cmdline` contains `<root>/bin/sudo`; the arguments after it are the request's argv, and only these are used;
   - the pid holds the reply FIFO (an fd under `/proc/<pid>/fd` resolves to it);
-  - `topShell` finds the ancestor whose parent is Claude Code, and `matchRun` (`hooks/runs.ts`) matches that shell's `eval '…'` text to exactly one running recorded Bash call. Otherwise the request is unmatched and gets its own prompt.
+  - `topShell` finds the ancestor whose parent is Claude Code, and `matchRuns` (`hooks/runs.ts`) finds the running recorded Bash calls with that shell's `eval '…'` text. With exactly one, the request belongs to that run. Otherwise it gets its own prompt, which covers no other sudo.
 - **Password `<pid>`:**
   - `/proc/<pid>/cmdline` contains `<root>/bin/doorman-askpass`, and the pid holds its FIFO;
   - its parent is the real sudo (`Name: sudo`, effective uid 0);
@@ -155,7 +155,7 @@ The broker (`hooks/broker.ts`) decides; `register.ts` feeds it verified facts an
 - **The first request of a run is asked in the approval dialog** (§ Prompts), showing this sudo's argv, the Bash command it matched, and every sudo the classifier listed in it.
 - **Approving covers the run.** A later request in the same run is approved without a prompt only when its argv equals a sudo the classifier listed. The classifier lists sudos only for strict lines, whose words are all static. Anything else gets its own prompt (strict): a sudo the classifier didn't list (such as one inside a script), or one from a different run.
 - **A deny or timeout covers the run.** Every later request in that run, queued or new, is denied with the same note (D21).
-- **Unmatched requests** (the run can't be matched, or has ended) are shown as such and need their own approval.
+- **Unmatched requests** (the run can't be matched, or has ended) are shown as such, and one that matches several identical calls names who ran them (`candidates`). Both need their own approval.
 - **A subagent's run** is denied unless `allowSubagents` is on (D5). The broker checks this itself, since the gate sees strict lines only. The gate reads the same field (`broker.allowSubagents`). With it on, a subagent's run is asked like any other, one approval per run included.
 - **Timeouts:** the `timeoutSeconds` option (§ Options, D27), counted from a request's arrival. A request asked only after others, such as from parallel Bash calls, gets a full timeout from when it's asked, but at most twice the timeout from its arrival (`promote` in `hooks/broker.ts`, user, 2026-10-30). The requester's watchdog allows for that. Claude's Bash timeout still bounds a waiting call: when it ends the call, its requests are dismissed (run end).
 - **Run end:** when the Bash call ends, its prompts are dismissed and its approval, plans and passwords dropped.
@@ -224,8 +224,9 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`. It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
 - **Shows,** in short lines, since it's read on a phone too (user, 2026-10-30):
   - `$ sudo …`;
-  - for a subagent's or teammate's command (`subagentOf` in `hooks/register.ts`, from `$.agent.list()`):
-    - "From a subagent (<type>), task: <the Agent call's description>", or "From a subagent that is no longer listed.";
+  - for a subagent's or teammate's command (`subagentsOf` in `hooks/register.ts`, from `$.agent.list()`):
+    - "From a subagent (<type>), task: <the Agent call's description>", or "From a subagent that is no longer listed";
+    - with several identical commands running, a line saying so and "Maybe from …" for each, without reasons, instead of these;
     - "Its reason, in its own words, not checked by doorman: <the Bash call's `description`>", or "It gave no reason.";
   - "Claude ran: …" ("The subagent ran: …" for a subagent), left out when it only repeats the `$` line, or "Not matched to a Bash command";
   - "Covers: …" when the command has more than one sudo;
