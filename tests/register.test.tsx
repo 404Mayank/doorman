@@ -44,6 +44,8 @@ type World = {
   /** The pane isn't seated until the person opens it. */
   isNarrow?: boolean
   faillock?: string
+  /** faillock answers only once this resolves. */
+  faillockAfter?: Promise<void>
   ptraceScope?: string
   holders?: string
   /** Pids doorman sent `kill -KILL`. */
@@ -125,8 +127,9 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   on('prompt.submit', (_, e) => ({ text: e.text }))
   // The engine's own drawing of the question dialog.
   on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 0 }))
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     world.steps.push('run')
+    if (e.argv[3] === 'faillock') await world.faillockAfter
     if (e.argv[0] === 'sh' && e.argv[3] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
     if (e.argv[0] === 'sh' && e.argv[2]?.includes('PPID')) return ran(`${world.realRoot ?? e.argv[4]}\n100\n/run/user/1000\n`)
     if (e.argv[0] === 'id') return ran('tester\n')
@@ -350,11 +353,11 @@ const replyTo = (world: Flow, pid: number) => world.replies.filter(reply => repl
 const ONE = ['approve 10 r.10.7', 'wait', 'password 50 r.50.7']
 const TWO = [...ONE, 'wait', 'approve 11 r.11.7', 'wait', 'password 51 r.51.7']
 
-// Starts a flow whose first sudo is approved in the dialog and then asks for a password.
-const asked = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: Flow, steps = ONE) => {
+// Starts a flow whose first sudo is approved in the dialog and then asks for a password. With other `commands`, its sudos match no call.
+const asked = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: Flow, steps = ONE, commands = [UNLISTED, UNLISTED_ID]) => {
   stubFlow(on, world, steps)
   await startSession($)
-  for (const command of [UNLISTED, UNLISTED_ID]) void $.tool.call({ tool: 'Bash', command, description: 'd' }).catch(() => undefined)
+  for (const command of commands) void $.tool.call({ tool: 'Bash', command, description: 'd' }).catch(() => undefined)
   await settle()
 }
 
@@ -1110,6 +1113,41 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
     expect(world.closes).toBe(before)
     await world.clock?.advance(2000)
     expect(world.closes).toBe(before + 1)
+  })
+  test('also when a tick comes while the approval is being answered', async ($, on) => {
+    const world = newWorld()
+    await unmatched($, on, world)
+    await world.clock?.advance(500)
+    const before = world.closes
+    let answer = () => {}
+    world.faillockAfter = new Promise(resolve => void (answer = resolve))
+    await press($, 'approve-1')
+    await world.clock?.advance(1000)
+    expect(world.replies).toEqual([])
+    answer()
+    await settle()
+    expect(world.replies).toHaveLength(1)
+    expect(world.closes).toBe(before)
+  })
+  test('and when sudo asks for it while the pane is still being drawn', async ($, on) => {
+    const world = flowWorld()
+    let drawAfter: Promise<void> | undefined
+    on('state.set', { plugin: 'doorman', key: 'prompt' }, async (_, e, next) => {
+      const held = drawAfter
+      drawAfter = undefined
+      await held
+      return next(e)
+    })
+    await asked($, on, world, ONE, ['make a', 'make b'])
+    await world.clock?.advance(500)
+    const before = world.closes
+    let draw = () => {}
+    drawAfter = new Promise(resolve => void (draw = resolve))
+    await press($, 'approve-1')
+    expect(world.opened).toHaveLength(2)
+    draw()
+    await settle()
+    expect(world.closes).toBe(before)
   })
   test('or until its sudo ends without asking for one', async ($, on) => {
     const world = newWorld()

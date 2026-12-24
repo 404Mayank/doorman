@@ -202,8 +202,10 @@ const refuseTooLong = async (promptId: number, length: number, now: number) => {
 const syncUi = async () => {
   if (io === undefined) return
   syncKeyring()
-  const prompt = head(broker)
   const now = await io.now()
+  // From here to setView nothing is awaited: runs overlap, and one acting on what it read before
+  // the queue changed could close the pane of a request that came since.
+  const prompt = head(broker)
   const lock = prompt?.lock
   const view: PromptView | null =
     prompt === undefined
@@ -231,15 +233,18 @@ const syncUi = async () => {
     const length = inPane === undefined ? 0 : unmatchedLines(inPane, now).join('\n').length
     if (length > MAX_QUESTION) return refuseTooLong(view.id, length, now)
   }
-  await io.setView(view, now)
   const plan = lingering === undefined ? undefined : broker.plans.get(lingering.pid)
   const isLingering = view === null && lingering !== undefined && now < lingering.until && plan !== undefined && !plan.hasAsked
   if (!isLingering) lingering = undefined
-  if (inPane?.id !== shown?.id && !isLingering) {
+  const isChanged = inPane?.id !== shown?.id && !isLingering
+  if (isChanged) {
     forgetTyped(inPane?.id)
     heldBack = undefined
     // Infinity until the pane is open, which can take a while on a slow machine.
     shown = inPane === undefined ? undefined : { id: inPane.id, at: Infinity }
+  }
+  await io.setView(view, now)
+  if (isChanged) {
     await (inPane === undefined ? io.close() : io.open(inPane))
     if (inPane !== undefined && shown?.id === inPane.id) shown.at = await io.now()
   }
@@ -375,7 +380,11 @@ const handleRequest = async (line: string) => {
 const answer = async (promptId: number, reply: { approve: true; password?: string } | { deny: string }) => {
   if (io === undefined) return
   const now = await io.now()
-  await send(onAnswer(broker, promptId, reply, now, await lockNow(now)))
+  const lock = await lockNow(now)
+  // Set with the answer, no sooner: a syncUi that still finds the request in the queue clears it.
+  const asked = broker.queue.find(one => one.id === promptId)
+  if (asked?.kind === 'approve' && 'approve' in reply) lingering = { pid: asked.pid, until: now + LINGER_MS }
+  await send(onAnswer(broker, promptId, reply, now, lock))
   await syncUi()
 }
 
@@ -583,11 +592,9 @@ export const register: Register = (on, options) => {
   registerUi(on, {
     approve: async (promptId, password) => {
       if (io === undefined || shown?.id !== promptId) return
-      const asking = head(broker)
-      if (asking?.kind === 'approve') {
+      if (head(broker)?.kind === 'approve') {
         const now = await io.now()
         if (now - shown.at < SETTLE_MS) return
-        lingering = { pid: asking.pid, until: now + LINGER_MS }
       }
       await answer(promptId, { approve: true, password })
     },
