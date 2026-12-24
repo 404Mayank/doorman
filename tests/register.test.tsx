@@ -215,14 +215,14 @@ const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: s
   on('fs.stat', () => ({ value: { kind: 'other', size: 0, mtimeMs: 0, isLink: true, realPath: `${DIR}/${world.fifoHeld ?? 'r.10.5'}` } }))
 }
 
-// Claude's Bash calls, running until the test is over. Resolves once each has begun.
-const runCalls = (on: Parameters<TestBody>[1], count = 1) =>
+// Claude's Bash calls, running until the test is over, or UNLISTED's until `ends`. Resolves once each has begun.
+const runCalls = (on: Parameters<TestBody>[1], count = 1, ends = ended) =>
   new Promise<void>(resolve => {
     let left = count
-    on('tool.call', { tool: 'Bash' }, async () => {
+    on('tool.call', { tool: 'Bash' }, async (_, e) => {
       left -= 1
       if (left === 0) resolve()
-      await ended
+      await Promise.race([e.command === UNLISTED ? ends : ended, ended])
       return { result: { stdout: '', stderr: '', interrupted: false } }
     })
   })
@@ -287,8 +287,8 @@ describe('approval in the question dialog', () => {
 
 // A scripted listener for whole requests: each shim pid execs into the real sudo once
 // it's answered `exec`, and its askpass helper (pid + 40) then asks for the password.
-// `reused`: a sudo's pid that is an ordinary process's by now.
-type Flow = World & { execed: Set<number>; gone: Set<number>; reused?: number; wake?: () => void }
+// `reused`: a sudo's pid that is an ordinary process's by now. `callEnds`: once it resolves, pid 10's Bash call ends.
+type Flow = World & { execed: Set<number>; gone: Set<number>; reused?: number; callEnds?: Promise<void>; wake?: () => void }
 // Each in a Bash call of its own, under top shells 8 and 9.
 const SUDOS: Record<number, { args: string; shell: number }> = { 10: { args: 'true', shell: 8 }, 11: { args: 'id', shell: 9 } }
 
@@ -297,7 +297,7 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
     if (text.startsWith('exec')) world.execed.add(Number(/r\.(\d+)\./.exec(fifo)?.[1]))
     world.wake?.()
   })
-  const calls = runCalls(on, 2)
+  const calls = runCalls(on, 2, world.callEnds)
   on('process.spawn', async function* (_, e) {
     world.root = (e.argv[0] ?? '').replace(/\/bin\/doorman-listen$/, '')
     await Promise.race([calls, ended])
@@ -754,6 +754,18 @@ describe('the saved password (rememberAcrossSessions)', () => {
     expect(world.saved).toBe('pw')
     expect(world.logs.join('\n')).toContain('secret-tool clear application doorman user tester')
     expect(world.logs.join('\n')).not.toContain('pw')
+  })
+
+  test('it is saved too when its Bash call ends with its sudo, before a tick sees either', on_, async ($, on) => {
+    let endCall = () => {}
+    const world = flowWorld({ answers: [APPROVE], callEnds: new Promise<void>(resolve => void (endCall = resolve)) })
+    await asked($, on, world)
+    await typePassword($, 'pw')
+    world.gone.add(10)
+    endCall()
+    // The clock stands still, so no tick runs.
+    await settle()
+    expect(world.saved).toBe('pw')
   })
 
   test('the saved one is offered and sent, with no pane, whatever ptrace_scope says', on_, async ($, on) => {

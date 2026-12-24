@@ -289,6 +289,8 @@ const dropGone = async () => {
   for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys(), ...broker.queue.map(one => one.pid)])) {
     if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
   }
+  // Not left to syncUi: at the end of a Bash call none may follow, and the tick then has nothing to run for.
+  syncKeyring()
 }
 
 const endCall = async (id: string, now: number) => {
