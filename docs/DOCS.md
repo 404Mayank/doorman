@@ -27,7 +27,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 | On Remote Control, with the Android app and claude.ai in Chrome: approve and deny, during a turn and after it, and a reload with the question up; on the phone also a timeout, and an approval followed by the user's password at the computer | by hand | 2026-12-25, 2.1.357 |
 | The `!` approval pane in tmux with a fake `sudo` first in `PATH`, at 100 and 200 columns: the arrows, Deny, Approve, a long command without a password | by hand | 2026-12-22, 2.1.355 |
 | The system prompt's sudo note (D38), against a stand-in API with a fake `sudo`: in the main session's requests, not in a subagent's, with auto-approve on, or in `-p` | by hand | 2026-12-22, 2.1.355 |
-| Closing the question, in tmux with a fake `sudo`: at its timeout with Remote Control on and off, in auto and plan mode, with a second one queued, asked again after a turn, with a reload, and left up where `AskUserQuestion` is disallowed. Not looked at on a phone: the log shows the cancel being sent | by hand | 2026-12-25, 2.1.358 |
+| Closing the question, in tmux with a fake `sudo`: at its timeout with Remote Control on and off, in auto and plan mode, with a second one queued, asked again after a turn, with a reload, and left up where `AskUserQuestion` is disallowed. On the phone (Claude for Android 1.261218.19): closed at its timeout, during a turn and after being asked again, and a queued one then shown and approved there | by hand | 2026-12-25, 2.1.358 |
 | Installing from a local folder and from GitHub, with no login | by hand | 2026-12-22 |
 
 **Still open:**
