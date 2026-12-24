@@ -267,7 +267,7 @@ describe('remembering the password (D15)', () => {
     const broker = typed()
     later(broker, 10)
     onRunEnd(broker, 'run:sudo id', 11)
-    onGone(broker, 20)
+    onGone(broker, 20, 11)
     onTick(broker, M)
     expect(broker.remembered).toBeUndefined()
     expect(later(broker, M)).toEqual([])
@@ -302,7 +302,7 @@ describe('held passwords do not outlive their use (review, 2026-10-30)', () => {
     ask(broker, 50, 10, ['true'])
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password: 'pw' }, 0)
     expect([broker.plans.size, broker.sent.size]).toEqual([1, 1])
-    onGone(broker, 10)
+    onGone(broker, 10, 0)
     expect([broker.plans.size, broker.sent.size]).toEqual([0, 0])
   })
   test('a wrong password is dropped from every sudo approved with it', () => {
@@ -385,6 +385,11 @@ describe('a request asked after others (parallel Bash calls)', () => {
   test('gets a full timeout from when it is asked', () => {
     const broker = two()
     onAnswer(broker, head(broker)?.id ?? -1, { deny: '' }, 60_000)
+    expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 60_000 + T })
+  })
+  test('also when the process of the one before has gone', () => {
+    const broker = two()
+    onGone(broker, 10, 60_000)
     expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 60_000 + T })
   })
   test('but no more than twice the timeout from its arrival', () => {
@@ -481,8 +486,8 @@ describe('what the keyring should hold (D16)', () => {
     const broker = sent()
     onRunEnd(broker, 'run:sudo true', 4)
     expect(broker.keyring).toEqual([])
-    onGone(broker, 10)
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
+    onGone(broker, 10, 4)
     expect(broker.keyring).toEqual([{ save: 'pw' }])
   })
   test('a rejected one is forgotten and never saved, whatever becomes of the retry', () => {
@@ -495,7 +500,7 @@ describe('what the keyring should hold (D16)', () => {
       const broker = sent()
       ask(broker)
       end(broker)
-      onGone(broker, 10)
+      onGone(broker, 10, 4)
       expect(broker.keyring).toEqual([{ forget: 'pw' }])
     }
   })
@@ -503,47 +508,47 @@ describe('what the keyring should hold (D16)', () => {
     for (const lock of [{ kind: 'open', left: 1 }, { kind: 'locked', until: 60_000 }] as const) {
       const broker = sent()
       expect(ask(broker, { lock })[0]?.text.startsWith('deny')).toBe(true)
-      onGone(broker, 10)
+      onGone(broker, 10, 4)
       expect(broker.keyring).toEqual([{ forget: 'pw' }])
     }
     const twice = sent()
     ask(twice)
     type(twice, 'worse')
     ask(twice)
-    onGone(twice, 10)
+    onGone(twice, 10, 4)
     expect(twice.keyring).toEqual([{ forget: 'pw' }, { forget: 'worse' }])
   })
   test('the retry password is saved when sudo takes it', () => {
     const broker = sent()
     ask(broker)
     type(broker, 'right')
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
     expect(broker.keyring).toEqual([{ forget: 'pw' }, { save: 'right' }])
   })
   test('a sudo asking again after its Bash call ended still counts as a rejection', () => {
     const broker = sent()
     onRunEnd(broker, 'run:sudo true', 4)
     expect(ask(broker)[0]?.text.startsWith('deny')).toBe(true)
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
     expect(broker.keyring).toEqual([{ forget: 'pw' }])
   })
   test('a rejected one typed again elsewhere is still not saved for the sudo that rejected it', () => {
     const broker = sent()
     ask(broker)
     broker.remembered = { password: 'pw', until: Infinity }
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
     expect(saves(broker)).toEqual([])
   })
   test('one that never reached its sudo is not saved', () => {
     const broker = sent()
     onUndelivered(broker, 'r.50')
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
     expect(broker.keyring).toEqual([])
   })
   test('Forget removes it, and the sudo it went to does not bring it back', () => {
     const broker = sent()
     onForget(broker)
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
     expect(broker.keyring).toEqual([{ forget: 'pw' }])
     expect(broker.remembered).toBeUndefined()
     expect(broker.verdicts.get('run:sudo true')).toEqual({ kind: 'approved' })
@@ -553,7 +558,7 @@ describe('what the keyring should hold (D16)', () => {
     onSaved(broker, 'pw', 0)
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
     ask(broker)
-    onGone(broker, 10)
+    onGone(broker, 10, 4)
     expect(broker.keyring).toEqual([])
   })
   test('a saved password lasts the session and never replaces a typed one', () => {
@@ -623,7 +628,7 @@ describe('security review fixes (2026-12-22)', () => {
       answer(broker, { approve: true })
       ask(broker, 50, 10, ['a'])
       answer(broker, { approve: true, password: 'pw' })
-      onGone(broker, 10, atEnd)
+      onGone(broker, 10, 4, atEnd)
       expect(broker.keyring).toEqual(isSent ? [{ save: 'pw' }] : [])
       onApprove(broker, { pid: 11, fifo: 'r.11', args: ['b'], run: both, now: 4, timeoutMs: T })
       expect(ask(broker, 51, 11, ['b'], failed)).toHaveLength(isSent ? 1 : 0)
@@ -722,14 +727,14 @@ describe('a deny or a timeout covers the run, for good', () => {
 })
 
 describe('whether an approved sudo really ran', () => {
-  const start = (lock?: Parameters<typeof onGone>[2], password?: string) => {
+  const start = (lock?: Parameters<typeof onGone>[3], password?: string) => {
     const { broker } = approve()
     onAnswer(broker, head(broker)?.id ?? -1, { approve: true }, 0)
     if (password !== undefined) {
       onPassword(broker, { pid: 50, fifo: 'r.50', sudoPid: 10, sudoArgs: ['-A', '-k', 'true'], isRealSudo: true, holdsFifo: true, now: 0, timeoutMs: T })
       if (password !== '') onAnswer(broker, head(broker)?.id ?? -1, { approve: true, password }, 0)
     }
-    onGone(broker, 10, lock)
+    onGone(broker, 10, 0, lock)
     return broker.ran.has('run:sudo true')
   }
   test('with no password asked, or one accepted', () => {
@@ -770,9 +775,9 @@ test('a request whose process has gone is dropped, and the next one is asked', (
   const id = head(broker)?.id ?? -1
   // One still waiting its turn goes as quietly.
   onApprove(broker, { pid: 12, fifo: 'r.12', args: ['id'], run: undefined, now: 1, timeoutMs: T })
-  onGone(broker, 12)
+  onGone(broker, 12, 5)
   expect(broker.queue.map(one => one.pid)).toEqual([10, 11])
-  onGone(broker, 10)
+  onGone(broker, 10, 5)
   onTick(broker, 5)
   expect(head(broker)).toMatchObject({ pid: 11, expiresAt: 5 + T })
   expect(onAnswer(broker, id, { approve: true }, 6)).toEqual([])

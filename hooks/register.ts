@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
-import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered, promote } from './broker'
+import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
@@ -334,15 +334,18 @@ const dropGone = async () => {
   for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys(), ...broker.queue.map(one => one.pid)])) {
     // Left to a later tick: gone before its password arrived, it accepted nothing.
     if (sending.has(broker.sent.get(pid)?.fifo ?? '')) continue
-    if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
+    if ((await parentOf(pid, io.read)) !== undefined) continue
+    const now = await io.now()
+    onGone(broker, pid, now, broker.sent.has(pid) ? await lockNow(now) : undefined)
   }
-  promote(broker, await io.now())
 }
 
 const endCall = async (id: string, now: number) => {
   running.delete(id)
+  // dropGone may have emptied the queue of an approved run, and the tick then has nothing to run for.
+  const isApproved = broker.verdicts.get(id)?.kind === 'approved'
   const replies = onRunEnd(broker, id, now)
-  if (replies.length === 0) return
+  if (replies.length === 0 && !isApproved) return
   await send(replies)
   await syncUi()
 }
@@ -638,11 +641,7 @@ export const register: Register = (on, options) => {
       call.isBackground = (e.tool === 'Monitor' ? result?.taskId : result?.backgroundTaskId) !== undefined
       if (call.isBackground || answered.deny !== undefined) return answered
       // An approved sudo of this call has gone by now, which tells whether it ran.
-      if (broker.verdicts.get(e.tool_use_id)?.kind === 'approved') {
-        await dropGone()
-        // endCall may find nothing left to end, and the tick nothing to run for.
-        await syncUi()
-      }
+      if (broker.verdicts.get(e.tool_use_id)?.kind === 'approved') await dropGone()
       const notes = notesAfter(e.tool_use_id, e.agentId, answered.text ?? '')
       return notes.length === 0 ? answered : { ...answered, context: [...(answered.context ?? []), ...notes] }
     } finally {
@@ -655,8 +654,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const completed = await next(e)
     // Set while Remote Control is on. Elsewhere asking again would only lose what is typed under Other.
-    const isRemote = (await $.env.get('CLAUDE_CODE_BRIDGE_SESSION_ID')) !== undefined
-    if (e.agentId === undefined && isRemote) $.clock.after(REASK_MS, () => asking.forEach(up => up.abort()))
+    if (e.agentId === undefined && (await $.env.get('CLAUDE_CODE_BRIDGE_SESSION_ID')) !== undefined) $.clock.after(REASK_MS, () => asking.forEach(up => up.abort()))
     return completed
   })
 

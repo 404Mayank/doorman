@@ -1085,6 +1085,8 @@ describe('a Bash call in the background', () => {
     await settle()
     expect(world.replies[0]?.text).toContain('the Bash command ended')
     expect(world.withdrawn).toBe(1)
+    expect(world.asked).toHaveLength(1)
+    expect(world.logs.join('\n')).not.toContain('had already ended')
   })
 })
 
@@ -1212,6 +1214,18 @@ test('the password pane closes when its Bash call ends with its sudo', async ($,
   expect(world.closes).toBe(before + 1)
 })
 
+test('the password pane does not open for another sudo of a Bash call that has ended', async ($, on) => {
+  let finish = () => {}
+  const world = flowWorld({ answers: [APPROVE, APPROVE], callEnds: new Promise<void>(resolve => void (finish = resolve)) })
+  await asked($, on, world, ['approve 10 r.10.7', 'wait', 'approve 12 r.12.7', 'wait', 'password 50 r.50.7', 'password 52 r.52.7'])
+  expect(world.opened).toHaveLength(1)
+  world.gone.add(10).add(50)
+  finish()
+  await settle()
+  expect(world.opened).toHaveLength(1)
+  expect(replyTo(world, 52)[0]).toContain('the Bash command ended')
+})
+
 // The end of a turn of the main loop, or of `agentId`'s, and the second after it.
 const endTurn = async ($: Parameters<TestBody>[0], world: World, agentId?: string) => {
   await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer', agentId })
@@ -1251,17 +1265,6 @@ describe("a question still up when Claude's turn ends, on Remote Control", () =>
     await endTurn($, world, 'a1')
     expect(world.withdrawn).toBe(0)
     expect(world.asked).toHaveLength(1)
-  })
-  test('is taken down, and not asked again, once its request has ended', async ($, on) => {
-    const world = newWorld({ isRemote: true, isUnanswered: true })
-    const { request } = await backgroundCall($, on, world)
-    await request()
-    world.goneShells = new Set([8])
-    await endTurn($, world)
-    expect(world.withdrawn).toBe(1)
-    expect(world.asked).toHaveLength(1)
-    expect(world.replies[0]?.text).toContain('the Bash command ended')
-    expect(world.logs.join('\n')).not.toContain('had already ended')
   })
   for (const [where, how] of [['Remote Control is off', {}], ['it could not be withdrawn', { isRemote: true, hasNoAskTool: true }]] as const) {
     test(`stays where ${where}`, async ($, on) => {
