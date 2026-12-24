@@ -20,7 +20,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 
 | What | How | Last run |
 |:---|:---|:---|
-| Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch: right and wrong passwords, timeouts, last try, lock, background calls, the Monitor tool, `!` commands approved in the pane, narrow terminals, long commands, what Claude reads after a sudo, symlinked plugin | `sh tests/e2e/run.sh` (144 checks) | 2026-12-22, 2.1.355 |
+| Real Claude Code, sudo and PAM on Ubuntu, Fedora and Arch: right and wrong passwords, timeouts, last try, lock, background calls, the Monitor tool, `!` commands approved in the pane, narrow terminals, long commands, what Claude reads after a sudo, symlinked plugin, a reload with a dialog up | `sh tests/e2e/run.sh` (147 checks) | 2026-12-24, 2.1.358 |
 | In a terminal with a real model, no password typed: approve, deny, deny reason, Esc, both timeouts, interrupt at the password pane, background, subagents with the option off and on, a subagent asking while the main session is idle, parallel calls, narrow terminal | by hand in tmux | 2026-12-22, 2.1.355 |
 | With the user's password: typed, remembered, wrong then right, a thief on the reply FIFO, the canary reaching no file, Remote Control on Android | by hand | 2026-10-30, 2.1.312 |
 | With the user's password on v1: typed, remembered, two wrong ones stopped, then accepted; the keyring option (saved, and read by a new session) with gnome-keyring; approving from the phone | by hand | 2026-12-22, 2.1.355 |
@@ -34,7 +34,9 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
   - Debian 13: worked, but a user's `PATH` lacks `/usr/sbin`, so `faillock` wasn't found. `lockNow` adds it since, not rerun there.
   - openSUSE Tumbleweed: sudo asks for root's password by default, which the pane doesn't say, and `faillock.conf` is in `/usr/etc/security`, which doorman doesn't read. Claude Code wasn't run there.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
-- A hot reload in the middle of a request. Request numbers restart then, so an old dialog could miss its "ended" line **(unverified)**.
+- A reload in the middle of a request, such as after an option change:
+  - Its dialog closes, but its sudo waits up to twice the timeout plus 15 s before it's refused (spec § Approval dialog). It could be refused at once instead.
+  - Whether the dialog also goes from a phone on Remote Control **(unverified)**. If it stays, it should say that its request has ended.
 - "N more sudo request(s) wait": tests only. Live, the second request came after the dialog was drawn, and a dialog is never redrawn.
 - A way to close a leftover approval dialog: [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) was closed as stale on 2026-12-10, so it needs a new issue.
 - Whether to tell Claude, through the system prompt, never to read doorman's FIFOs. It wouldn't stop a program that means to (spec § Security model).

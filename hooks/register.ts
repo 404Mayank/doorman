@@ -1,4 +1,4 @@
-import { atom, update } from 'claude-code'
+import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
 import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
@@ -22,6 +22,7 @@ const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/
 const promptState = atom({ plugin: 'doorman', key: 'prompt' } as const, null)
 const nowState = atom({ plugin: 'doorman', key: 'now' } as const, 0)
 const placedState = atom({ plugin: 'doorman', key: 'isPlaced' } as const, false)
+const lastIdState = atom({ plugin: 'doorman', key: 'lastId' } as const, 0)
 
 // What the machinery needs from the engine, as closures session.start builds over its
 // `$` (the engine wants `$` spelled at each call site, never passed around).
@@ -464,6 +465,8 @@ export const register: Register = (on, options) => {
       agents: () => $.agent.list(),
       setView: async (view, now) => {
         await update($, nowState, () => now)
+        // Before its question is asked, so no number on screen is used again after a reload.
+        if (view !== null) await update($, lastIdState, last => Math.max(last, view.id))
         await update($, promptState, () => view)
       },
       open: async view => {
@@ -483,7 +486,9 @@ export const register: Register = (on, options) => {
       warn: text => $.ui.log(text),
     }
 
-    // $.state outlives a module reload but the broker doesn't: drop a prompt left from before.
+    // $.state outlives a module reload but the broker doesn't: drop a prompt left from before, and
+    // number on from it, in case its dialog is still up somewhere (docs/spec.md § Approval dialog).
+    broker.nextId = Math.max(broker.nextId, (await read($, lastIdState)) + 1)
     await update($, promptState, () => null)
     await $.ui.close({ id: PANE })
 
