@@ -366,7 +366,7 @@ export const onTick = (broker: Broker, now: number): Reply[] => {
 }
 
 /** The process `pid` has gone, and with it any request it made; `lock` is pam_faillock's state since. A Bash call can end while its sudo runs on, and an unmatched request has no run end. */
-export const onGone = (broker: Broker, pid: number, lock?: Lock) => {
+export const onGone = (broker: Broker, pid: number, now: number, lock?: Lock) => {
   // The one way a password counts as accepted: its sudo ended without asking again. With
   // `passwd_tries=1`, or a sudo killed before PAM answered, a wrong one ends so too, but where
   // that could lock the account, pam_faillock has recorded it.
@@ -387,6 +387,7 @@ export const onGone = (broker: Broker, pid: number, lock?: Lock) => {
   broker.queue = broker.queue.filter(one => one.pid !== pid)
   broker.plans.delete(pid)
   broker.sent.delete(pid)
+  promote(broker, now)
 }
 
 export const onRunEnd = (broker: Broker, runId: string, now: number): Reply[] => {

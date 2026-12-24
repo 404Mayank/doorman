@@ -290,8 +290,8 @@ export const registerUi = (on: On, actions: Actions) => {
     )
   })
 
-  // doorman doesn't close a dialog when its request ends, so one whose request has ended (a timeout, its Bash
-  // call gone) says so above the question until the person dismisses it.
+  // A dialog asked with $.ui.ask can't be closed, so one whose request has ended (a timeout, its Bash call
+  // gone) says so above the question until the person dismisses it.
   on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
     const [first] = e.props.questions as { question?: string }[]
     const id = askedPromptId(first?.question ?? '')

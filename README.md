@@ -77,14 +77,14 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 - **Passwordless commands.** A `NOPASSWD` command still needs your approval. It never asks for a password.
 - **Your own `!` commands.** Claude Code can't show its question while a `!` command runs, so doorman asks about a `sudo` in one, or in a script it starts, in its own pane. The focus starts on Deny: to approve, press → and then Enter. The same pane then asks for the password if `sudo` wants one. If a request like that appears and you didn't just run something, deny it.
 - **Several at once.** Requests are asked one at a time.
-- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. The Android app drops a question that is still open when Claude finishes its reply, as can happen with a `sudo` in the background. So while Remote Control is on, doorman takes such a question down and asks it again a second later, on every screen. After a request times out, its question can stay on screen, and answering it does nothing. In the terminal, press Esc to close it.
+- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. The Android app drops a question that is still open when Claude finishes its reply, as can happen with a `sudo` in the background. So while Remote Control is on, doorman takes such a question down and asks it again a second later, on every screen.
 - **Subagents** can't use `sudo` unless you turn on **Let subagents ask for sudo**.
 
 ## What it refuses
 
 - `su`, `doas`, `pkexec` and `run0` in a plain command. Claude is told to use `sudo`.
 - `sudo -S` and `sudo -A`, which would take the password from somewhere else.
-- A request you don't answer in time (90 seconds by default).
+- A request you don't answer in time (90 seconds by default). Its question then closes, on your phone too. If you've turned off Claude's `AskUserQuestion` tool, it stays until you press Esc.
 - A `sudo` command too long to show you whole (about 1,500 characters). Claude is told to put long content in a file first. A long Bash command around a short `sudo` is cut in the question, which says by how much.
 - A third password try on one `sudo`. After two wrong ones, doorman stops it.
 - Any `sudo`, if doorman's listener has stopped during the session. It waits up to 10 seconds for the listener first.
