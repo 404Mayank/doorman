@@ -24,6 +24,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 | In a terminal with a real model, no password typed: approve, deny, deny reason, Esc, both timeouts, interrupt at the password pane, background, subagents with the option off and on, a subagent asking while the main session is idle, parallel calls, narrow terminal | by hand in tmux | 2026-12-22, 2.1.355 |
 | With the user's password: typed, remembered, wrong then right, a thief on the reply FIFO, the canary reaching no file, Remote Control on Android | by hand | 2026-10-30, 2.1.312 |
 | With the user's password on v1: typed, remembered, two wrong ones stopped, then accepted; the keyring option (saved, and read by a new session) with gnome-keyring; approving from the phone | by hand | 2026-12-22, 2.1.355 |
+| On Remote Control, with the Android app and claude.ai in Chrome: approve and deny, during a turn and after it, and a reload with the question up; on the phone also a timeout, and an approval followed by the user's password at the computer | by hand | 2026-12-25, 2.1.357 |
 | The `!` approval pane in tmux with a fake `sudo` first in `PATH`, at 100 and 200 columns: the arrows, Deny, Approve, a long command without a password | by hand | 2026-12-22, 2.1.355 |
 | The system prompt's sudo note (D38), against a stand-in API with a fake `sudo`: in the main session's requests, not in a subagent's, with auto-approve on, or in `-p` | by hand | 2026-12-22, 2.1.355 |
 | Installing from a local folder and from GitHub, with no login | by hand | 2026-12-22 |
@@ -37,6 +38,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 - A hot reload in the middle of a request. Request numbers restart then, so an old dialog could miss its "ended" line **(unverified)**.
 - "N more sudo request(s) wait": tests only. Live, the second request came after the dialog was drawn, and a dialog is never redrawn.
 - A way to close a leftover approval dialog: [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) was closed as stale on 2026-12-10, so it needs a new issue.
+- The Android app drops a question that is open when Claude's turn ends ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). Not reported to anthropics/claude-code yet.
 - Whether to tell Claude, through the system prompt, never to read doorman's FIFOs. It wouldn't stop a program that means to (spec § Security model).
 
 **To do by hand:** upload `assets/logo/social-preview.png` in the repo's settings. The history was published as it is: old commits hold only minor details of the dev machine (user, 2026-12-22: "i doubt they matter that much"). claude.ai's plugin directory refuses plugins with files in `bin/`.

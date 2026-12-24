@@ -77,7 +77,7 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 - **Passwordless commands.** A `NOPASSWD` command still needs your approval. It never asks for a password.
 - **Your own `!` commands.** Claude Code can't show its question while a `!` command runs, so doorman asks about a `sudo` in one, or in a script it starts, in its own pane. The focus starts on Deny: to approve, press → and then Enter. The same pane then asks for the password if `sudo` wants one. If a request like that appears and you didn't just run something, deny it.
 - **Several at once.** Requests are asked one at a time.
-- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. After a request times out, its question can stay on screen: press Esc.
+- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. The Android app drops a question that is still open when Claude finishes its reply, as can happen with a `sudo` in the background: answer that one at the computer or on claude.ai. After a request times out, its question can stay on screen: press Esc.
 - **Subagents** can't use `sudo` unless you turn on **Let subagents ask for sudo**.
 
 ## What it refuses
