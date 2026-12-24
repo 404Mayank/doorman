@@ -465,8 +465,9 @@ export const register: Register = (on, options) => {
       agents: () => $.agent.list(),
       setView: async (view, now) => {
         await update($, nowState, () => now)
-        // Before its question is asked, so no number on screen is used again after a reload.
-        if (view !== null) await update($, lastIdState, last => Math.max(last, view.id))
+        // Before its question is asked, so no number on screen is used again after a reload. With no
+        // prompt too: one step fewer would let that view overtake an older one still being written.
+        await update($, lastIdState, last => Math.max(last, view?.id ?? 0))
         await update($, promptState, () => view)
       },
       open: async view => {

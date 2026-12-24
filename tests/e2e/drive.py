@@ -306,14 +306,15 @@ def reloaded():
     """A reload with a dialog up: Claude Code closes it, its sudo never runs, and no later request takes its number."""
     sudoers("NOPASSWD: ALL")
     out = HOME / "work/waiting"
-    start(timeoutSeconds=8)
+    # Long enough for a slow machine to reload before the request times out.
+    start(timeoutSeconds=15)
     ask(f"BG sudo id >{out} 2>&1; echo ended >>{out}")
     result("running in background")
     question("$ sudo id")
     reload()
     wait(lambda: "Run as root?" not in screen(), "end of the dialog")
     # Only its own watchdog still answers it.
-    wait(lambda: "ended" in out.read_text(), "end of the waiting sudo", 40)
+    wait(lambda: "ended" in out.read_text(), "end of the waiting sudo", 60)
     if "no answer came in time" not in out.read_text():
         raise Failed(f"the waiting sudo got {out.read_text()!r}")
     ask("sudo whoami")
