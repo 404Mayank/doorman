@@ -6,10 +6,11 @@ doorman_ask() {
   DOORMAN_STATUS=deny
   DOORMAN_NOTE=
   # The mod sets DOORMAN_DIR before its listener is up, and a reload replaces the listener: a sudo
-  # that comes then waits for the new one.
+  # that comes then waits for the new one. None follows once Claude Code, whose pid names the
+  # directory, has gone.
   doorman_tries=100
   until doorman_listens; do
-    if [ "$doorman_tries" -eq 0 ]; then
+    if [ "$doorman_tries" -eq 0 ] || ! kill -0 "${DOORMAN_DIR##*/}" 2>/dev/null; then
       DOORMAN_NOTE="doorman has stopped, so sudo was not run. Ask the user to restart Claude Code; don't call sudo another way."
       return 0
     fi

@@ -120,7 +120,7 @@ const DISMISSED = refusal(
   'Ask the user before running it again.',
 )
 const RUN_ENDED = 'doorman: the Bash command ended, so its sudo was not run.'
-export const NOT_VERIFIED = "doorman: refused a request that doesn't match a sudo the user approved. Run plain sudo from the Bash tool; don't call doorman's scripts or set SUDO_ASKPASS."
+export const NOT_VERIFIED = "doorman: refused a request that doesn't match a sudo the user approved. Run plain sudo from the Bash tool; don't call doorman's scripts or set SUDO_ASKPASS. If doorman has just reloaded, as it does when one of its settings changes, run the sudo again."
 const TRY_AGAIN = 'sudo did not run the command. If the user wants to try again, run this sudo again: doorman asks them for the password afresh.'
 const TWICE_WRONG = `doorman: the password was wrong twice, so doorman stopped sudo before a third try could lock the account. ${TRY_AGAIN}`
 const LAST_TRY = `doorman: the password was wrong, and doorman stopped sudo because one more wrong one could lock the account. ${TRY_AGAIN}`

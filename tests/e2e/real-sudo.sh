@@ -9,7 +9,7 @@ wrong=$DOORMAN_TEST_WRONG
 unset DOORMAN_TEST_PASSWORD DOORMAN_TEST_WRONG
 failures=0
 tmp=$(mktemp -d)
-export DOORMAN_DIR="$tmp/doorman" DOORMAN_WAIT=10 PATH="$bin:$PATH"
+export DOORMAN_DIR="$tmp/doorman/$$" DOORMAN_WAIT=10 PATH="$bin:$PATH"
 
 check() { # name, condition result (0 = pass)
   if [ "$2" -eq 0 ]; then

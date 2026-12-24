@@ -32,7 +32,8 @@ for arg do printf ' [%s]' "$arg"; done
 printf '\n'
 FAKE
   chmod +x "$tmp/real/sudo"
-  export DOORMAN_DIR="$tmp/doorman"
+  # Named after a process that runs on, as the mod names it after Claude Code.
+  export DOORMAN_DIR="$tmp/doorman/$$"
   export PATH="$bin:$tmp/real:/usr/bin:/bin"
   mkfifo "$tmp/out"
   $SH "$bin/doorman-listen" "$DOORMAN_DIR" >"$tmp/out" &
@@ -225,7 +226,7 @@ run_cases() {
   # A sudo typed right after the start: the mod has set DOORMAN_DIR, and its listener comes up later.
   mkfifo "$tmp/out2"
   (
-    export DOORMAN_DIR="$tmp/late"
+    export DOORMAN_DIR="$tmp/late/$$"
     ( sleep 0.5; exec $SH "$bin/doorman-listen" "$DOORMAN_DIR" >"$tmp/out2" ) &
     listener=$!
     $SH "$bin/sudo" id >"$tmp/o" 2>"$tmp/e" &
@@ -286,6 +287,43 @@ run_cases() {
   status=$?
   [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "doorman has stopped, so sudo was not run" "$tmp/e" && [ $(($(date +%s) - start)) -le 15 ]
   check 'a dead listener denies once no other has come' $?
+  start=$(date +%s)
+  DOORMAN_DIR="$tmp/doorman/$($SH -c 'echo $$')" $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e"
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "doorman has stopped, so sudo was not run" "$tmp/e" && [ $(($(date +%s) - start)) -le 2 ]
+  check 'and at once when Claude Code has gone' $?
+
+  # The listener lists the waiting requests before it writes its pid. That write blocks here until
+  # the pidfile is read, and a request made meanwhile isn't on the list.
+  order=$tmp/order
+  mkdir "$order"
+  mkfifo "$order/listener.pid" "$order/r.1.1"
+  exec 6<>"$order/r.1.1"
+  $SH "$bin/doorman-listen" "$order" >/dev/null &
+  listener=$!
+  until [ -p "$order/req" ]; do sleep 0.1; done
+  sleep 0.5
+  mkfifo "$order/r.2.2"
+  exec 7<>"$order/r.2.2"
+  read -r _ <"$order/listener.pid"
+  IFS= read -r first <&6
+  sleep 0.3
+  printf 'untouched\n' >&7
+  IFS= read -r second <&7
+  exec 6<&- 7<&-
+  [ "$first" = deny ] && [ "$second" = untouched ]
+  check 'a request made once the listener has listed them is not refused' $?
+
+  # session.start's own script, from hooks/register.ts: the directory it goes on in after a reload.
+  start_script=$(sed -n 's/^ *const setup = `\(.*\)`$/\1/p' "$root/hooks/register.ts" | sed 's/\\\$/$/g')
+  mkdir -p "$tmp/xdg" "$tmp/kept/doorman/$$" "$tmp/kept/doorman/1$$" "$tmp/kept/doorman/1"
+  runtime() { XDG_RUNTIME_DIR="$tmp/xdg" $SH -c "$start_script" sh "$root" "$1" >"$tmp/o"; sed -n 3p "$tmp/o"; }
+  runtime "$tmp/kept/doorman/$$" >"$tmp/own"
+  [ "$(cat "$tmp/own")" = "$tmp/kept" ]
+  check 'a reload keeps this session'"'"'s directory' $?
+  for other in "$tmp/kept/doorman/1" "$tmp/kept/doorman/1$$" "$tmp/gone/doorman/$$" ''; do runtime "$other"; done >"$tmp/others"
+  [ "$(sort -u "$tmp/others")" = "$tmp/xdg" ] && [ "$(wc -l <"$tmp/others")" -eq 4 ]
+  check "it takes no other session's directory, and none that is missing" $?
   teardown
 }
 
