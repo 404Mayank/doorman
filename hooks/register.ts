@@ -155,6 +155,9 @@ const syncKeyring = () => {
   }
 }
 
+// The FIFOs a password is on its way to. Until that has ended, nothing tells whether its sudo got it.
+const sending = new Set<string>()
+
 const send = async (replies: readonly Reply[]) => {
   if (io === undefined || context === undefined) return
   const { run, warn } = io
@@ -166,11 +169,11 @@ const send = async (replies: readonly Reply[]) => {
       await reply(one.fifo, one.text)
       continue
     }
+    sending.add(one.fifo)
     const fault = await channelFault(one.fifo, one.pid)
-    if (fault === undefined) {
-      if ((await reply(one.fifo, one.text, one.pid))?.exitCode !== 0) onUndelivered(broker, one.fifo)
-      continue
-    }
+    if (fault === undefined && (await reply(one.fifo, one.text, one.pid))?.exitCode !== 0) onUndelivered(broker, one.fifo)
+    sending.delete(one.fifo)
+    if (fault === undefined) continue
     // Before the deny: it makes the helper kill sudo, which must not read as acceptance.
     const note = `doorman: the password was not sent, because ${fault}. sudo was stopped. Don't retry: tell the user.`
     onUndelivered(broker, one.fifo, note)
@@ -203,8 +206,10 @@ const refuseTooLong = async (promptId: number, length: number, now: number) => {
 const syncUi = async () => {
   if (io === undefined) return
   syncKeyring()
-  const prompt = head(broker)
   const now = await io.now()
+  // From here to setView nothing is awaited: runs overlap, and one deciding on what it read before
+  // the queue changed could close the pane of a request that came since.
+  const prompt = head(broker)
   const lock = prompt?.lock
   const view: PromptView | null =
     prompt === undefined
@@ -232,15 +237,19 @@ const syncUi = async () => {
     const length = inPane === undefined ? 0 : unmatchedLines(inPane, now).join('\n').length
     if (length > MAX_QUESTION) return refuseTooLong(view.id, length, now)
   }
-  await io.setView(view, now)
   const plan = lingering === undefined ? undefined : broker.plans.get(lingering.pid)
   const isLingering = view === null && lingering !== undefined && now < lingering.until && plan !== undefined && !plan.hasAsked
   if (!isLingering) lingering = undefined
-  if (inPane?.id !== shown?.id && !isLingering) {
+  const isChanged = inPane?.id !== shown?.id && !isLingering
+  if (isChanged) {
     forgetTyped(inPane?.id)
     heldBack = undefined
     // Infinity until the pane is open, which can take a while on a slow machine.
     shown = inPane === undefined ? undefined : { id: inPane.id, at: Infinity }
+  }
+  await io.setView(view, now)
+  // Unless a later run has decided otherwise meanwhile.
+  if (isChanged && shown?.id === inPane?.id) {
     await (inPane === undefined ? io.close() : io.open(inPane))
     if (inPane !== undefined && shown?.id === inPane.id) shown.at = await io.now()
   }
@@ -288,8 +297,12 @@ const cmdlineOf = async (pid: number) => {
 const dropGone = async () => {
   if (io === undefined) return
   for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys(), ...broker.queue.map(one => one.pid)])) {
+    // Left to a later tick: gone before its password arrived, it accepted nothing.
+    if (sending.has(broker.sent.get(pid)?.fifo ?? '')) continue
     if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
   }
+  // Not left to syncUi: at the end of a Bash call none may follow, and the tick then has nothing to run for.
+  syncKeyring()
 }
 
 const endCall = async (id: string, now: number) => {
@@ -374,7 +387,11 @@ const handleRequest = async (line: string) => {
 const answer = async (promptId: number, reply: { approve: true; password?: string } | { deny: string }) => {
   if (io === undefined) return
   const now = await io.now()
-  await send(onAnswer(broker, promptId, reply, now, await lockNow(now)))
+  const lock = await lockNow(now)
+  // Set with the answer, no sooner: a syncUi that still finds the request in the queue clears it.
+  const asked = broker.queue.find(one => one.id === promptId)
+  if (asked?.kind === 'approve' && 'approve' in reply) lingering = { pid: asked.pid, until: now + LINGER_MS }
+  await send(onAnswer(broker, promptId, reply, now, lock))
   await syncUi()
 }
 
@@ -590,11 +607,9 @@ export const register: Register = (on, options) => {
   registerUi(on, {
     approve: async (promptId, password) => {
       if (io === undefined || shown?.id !== promptId) return
-      const asking = head(broker)
-      if (asking?.kind === 'approve') {
+      if (head(broker)?.kind === 'approve') {
         const now = await io.now()
         if (now - shown.at < SETTLE_MS) return
-        lingering = { pid: asking.pid, until: now + LINGER_MS }
       }
       await answer(promptId, { approve: true, password })
     },
