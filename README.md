@@ -103,7 +103,7 @@ faillock --user "$USER" --reset
 
 ## Settings
 
-In Claude Code, open `/plugin`, choose doorman under **Installed**, then **Configure options**. A change reloads doorman, which drops waiting requests and the remembered password.
+In Claude Code, open `/plugin`, choose doorman under **Installed**, then **Configure options**. A change reloads doorman, which refuses waiting requests and drops the remembered password.
 
 <details>
 <summary><b>All settings</b></summary>

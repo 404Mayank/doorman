@@ -44,7 +44,7 @@ Residual risks:
 ## Session start
 
 `session.start` in `hooks/register.ts`:
-1. Resolves the plugin's path with `readlink -f`, since the scripts resolve their own and a request must come from that path. Learns Claude Code's pid (the `$PPID` of a `$.process.run` child) and sets the dir to `<runtime>/doorman/<claude pid>/`. `<runtime>` is `$XDG_RUNTIME_DIR` if it's writable, and otherwise a new private `/tmp/doorman-XXXXXXXX` (a container, some ssh logins, WSL), which stays after the session. With neither, doorman stays off and sudo behaves as it would without it.
+1. Resolves the plugin's path with `readlink -f`, since the scripts resolve their own and a request must come from that path. Learns Claude Code's pid (the `$PPID` of a `$.process.run` child) and sets the dir to `<runtime>/doorman/<claude pid>/`. `<runtime>` is `$XDG_RUNTIME_DIR` if it's writable, and otherwise a new private `/tmp/doorman-XXXXXXXX` (a container, some ssh logins, WSL), which stays after the session. After a reload it goes on in the dir it had, which `DOORMAN_DIR` still names, if that ends in this Claude Code's pid: requests wait there, and commands already running have it in their environment. With neither, doorman stays off and sudo behaves as it would without it.
 2. Keeps `isInteractive`, whether a person is at the prompt, for the gate (§ Gate) and the broker (§ Approval).
 3. Sets, with `$.env.set`, right after the one process step 1 takes, so that little can run before doorman stands in front of sudo:
    - `DOORMAN_DIR`;
@@ -60,7 +60,7 @@ Residual risks:
 
    With `rememberAcrossSessions` on, it then probes the keyring by looking up an entry nobody stores (`probeArgv`), so a locked keyring shouldn't raise its unlock dialog at start **(unverified on a locked keyring)**. If `secret-tool` or the service is missing, it says so once and goes on as if the option were off.
 5. Clears a prompt left in `$.state` by the module before a reload, closes the pane, and numbers on from the last request shown (`lastId`, § Approval dialog).
-6. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), and handles each request line it prints.
+6. Spawns `bin/doorman-listen` for the module's life (a reload of the module kills it; `/clear` and `/reload-plugins` don't, gotchas § Live spike), which first refuses the requests an earlier one left (§ Request protocol), and handles each request line it prints.
 7. Ticks once a second while requests wait, a remembered password can expire, approved plans exist, or a sudo that was sent a password is still running, or a background call that asked for sudo is. Each tick handles timeouts and the countdown, forgets an expired password, and reports processes that have gone (`onGone`, `endBackground`).
 
 ## Request protocol
@@ -73,7 +73,8 @@ Residual risks:
 | Reply | Written by `bin/doorman-reply` from the stdin of a `$.process.run` with a short timeout (`send` in `hooks/register.ts`). It opens only an existing FIFO, read-write, so it never blocks and never creates a file. Replies: `exec <indices to drop>`, `pass`, `deny\n<note>`, `ok\n<password>` |
 | Password reply (D30) | Before an `ok`, the mod removes the FIFO's path, so nothing new can open it by name. `bin/doorman-holders` then lists every process holding it, and anything but the helper and its children (the watchdog) means a deny instead, with a warning. So does a scan that doesn't list the helper itself, or a path that couldn't be removed. In each case the mod also kills the real sudo and then the helper (`stopAsker`), once `/proc` still shows each. Another reader can take the deny too, which left the helper waiting on its watchdog with the Bash call held open (seen live 2026-10-30). The password is written through `/proc/<helper>/fd/4`, once that still resolves to `<fifo> (deleted)`. `channelFault` and `send` in `hooks/register.ts` do this |
 | Helper failure | `bin/doorman-askpass` kills its real sudo after printing the note, so the failure costs no faillock strike (§ Password) |
-| Listener down | With no pidfile yet, the session is starting, and the requester waits for it, up to 10 s. Then it checks `req` and the pid (`kill -0`) and denies at once: "doorman has stopped". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
+| Reload | A new listener refuses every request still waiting in its directory, an askpass helper's too, since only the module that has gone knew them (D40). It puts its own `req` in place, opened, then lists the reply FIFOs, and only then writes its pid, so a requester that waited for that pid is never on the list. A request that found the old listener alive but was sent only once the new `req` was there is refused as well, though it could have been asked |
+| Listener down | The requester waits up to 10 s for a listener whose pid is alive: the session may be starting, or doorman reloading. Then it denies: "doorman has stopped". It never falls through to the real sudo, which would let a NOPASSWD command run unapproved |
 
 ## Verification (D17)
 
@@ -269,7 +270,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which approves and forgets it (`onForget` in `hooks/broker.ts`), so sudo's prompt takes a fresh one. On a request that has ended it does neither.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
 - **The mod can't close the dialog** (gotchas § Mod API: its own `tool.call` hooks never see its `$.ui.ask`). After a timeout or a run end it stays up, and a later answer only logs that the request had already ended, without repeating the answer, which could be a mistyped password (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
-- **A reload closes the dialog** in the terminal (gotchas § Live spike); whether it also goes from a phone on Remote Control is **(unverified)**. Its request is lost with the module. Nothing answers the waiting sudo any more, so it is refused, without running, only by its own watchdog (`DOORMAN_WAIT`: twice the timeout, plus 15 s), or when its Bash call ends.
+- **A reload closes the dialog** in the terminal (gotchas § Live spike); whether it also goes from a phone on Remote Control is **(unverified)**. Its request is lost with the module, and the new listener refuses the waiting sudo as it starts (§ Request protocol). Two cases still wait for the requester's own watchdog (`DOORMAN_WAIT`: twice the timeout, plus 15 s) or the end of the Bash call: no new listener starts, or the reload comes in the moment between removing a helper's FIFO and sending its password (D30), when the listener can't find it by name.
 
 ### Approval in the pane
 
@@ -325,7 +326,7 @@ Declared in `.claude-plugin/plugin.json` and read in `register` (`hooks/register
 | `dangerouslyAutoApprove` | off | "YOLO": approve every sudo without asking (D37, § Approval). The title, the description and a line at each session start carry the warning |
 | `allowSubagents` | off | Ask a subagent's or teammate's sudo in the main session's dialog instead of denying it (§ Gate, § Approval dialog) |
 
-A change in the config menu reloads the module with the new options, so waiting requests and the remembered password are dropped.
+A change in the config menu reloads the module with the new options, so waiting requests are refused and the remembered password is dropped.
 
 ## Out of scope
 
