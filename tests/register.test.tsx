@@ -77,6 +77,12 @@ type World = {
   answerAfter?: Promise<void>
   /** The dialog stays up. */
   isUnanswered?: boolean
+  /** Remote Control is on. */
+  isRemote?: boolean
+  /** Claude's tools lack AskUserQuestion. */
+  hasNoAskTool?: boolean
+  /** How many questions were withdrawn. The first asked while Remote Control is on stays up until then. */
+  withdrawn: number
   /** The command pid 8, the top shell above pid 10, runs: UNLISTED by default. */
   shellCommand?: string
   /** Once it resolves, pid 10's request comes a second time. */
@@ -121,7 +127,8 @@ const test = (name: string, ...rest: [TestBody] | [TestOptions, TestBody]) => {
 const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: string, text: string) => void = () => undefined) => {
   world.clock = clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin', DOORMAN_DIR: world.dirBefore } as Record<string, string | undefined>)[e.name] }))
+  on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin', DOORMAN_DIR: world.dirBefore, CLAUDE_CODE_BRIDGE_SESSION_ID: world.isRemote ? 'session_1' : undefined } as Record<string, string | undefined>)[e.name] }))
+  on('tool.list', () => ({ value: world.hasNoAskTool ? [] : [{ name: 'AskUserQuestion', description: '', mcp: false }] }))
   on('env.set', (_, e) => {
     world.steps.push(e.name)
     return { value: {} }
@@ -131,6 +138,7 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     return { value: undefined }
   })
   on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   // The engine's own drawing of the question dialog.
   on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 0 }))
   on('process.run', async (_, e) => {
@@ -185,6 +193,16 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     if (world.isDismissed || world.isUnanswered) return { deny: 'dismissed' }
     return { result: { questions, answers: { [question]: world.answers.shift() ?? DENY } } }
   })
+  // The same dialog, asked so that it can be withdrawn.
+  on('agent.call', async (_, e, next) => {
+    const [first] = e.input.questions as { question: string; options: { label: string }[] }[]
+    const { question = '', options = [] } = first ?? {}
+    world.asked.push({ question, options: options.map(option => option.label) })
+    if (world.asked.length > 1) return { value: { result: { answers: { [question]: world.answers.shift() ?? DENY } } } }
+    await Promise.race([new Promise<void>(resolve => next.signal.addEventListener('abort', () => resolve())), ended])
+    if (next.signal.aborted) world.withdrawn += 1
+    return { value: { deny: 'withdrawn' } }
+  })
   on('fs.list', () => ({ value: [{ name: '4', kind: 'other', size: 0, mtimeMs: 0, isLink: true }] }))
   on('ui.open', async (_, e) => {
     world.opened.push(e.id)
@@ -197,7 +215,7 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   })
 }
 
-const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], steps: [], root: '', answers: [], asked: [], opened: [], closes: 0, secrets: [], logs: [], ...extra })
+const newWorld = (extra: Partial<World> = {}): World => ({ replies: [], steps: [], root: '', answers: [], asked: [], opened: [], closes: 0, withdrawn: 0, secrets: [], logs: [], ...extra })
 
 // One request from pid 10, whose cmdline the test gives.
 const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: string) => string, world: World, start?: Promise<void>, onReply?: () => void) => {
@@ -1056,6 +1074,57 @@ describe('a Bash call in the background', () => {
     await settle()
     expect(world.replies[0]?.text).toContain('the Bash command ended')
   })
+})
+
+// The end of a turn of the main loop, or of `agentId`'s, and the second after it.
+const endTurn = async ($: Parameters<TestBody>[0], world: World, agentId?: string) => {
+  await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer', agentId })
+  await settle()
+  await world.clock?.advance(1000)
+  await settle()
+}
+
+describe("a question still up when Claude's turn ends, on Remote Control", () => {
+  test('is asked again, once, and the new answer counts', async ($, on) => {
+    const world = newWorld({ isRemote: true, answers: [APPROVE] })
+    const { request } = await backgroundCall($, on, world)
+    await request()
+    expect(world.asked).toHaveLength(1)
+    await endTurn($, world)
+    expect(world.withdrawn).toBe(1)
+    expect(world.asked).toHaveLength(2)
+    expect(world.asked[1]).toEqual(world.asked[0])
+    expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
+  })
+  test("stays through the end of a subagent's turn", async ($, on) => {
+    const world = newWorld({ isRemote: true })
+    const { request } = await backgroundCall($, on, world)
+    await request()
+    await endTurn($, world, 'a1')
+    expect(world.withdrawn).toBe(0)
+    expect(world.asked).toHaveLength(1)
+  })
+  test('is taken down, and not asked again, once its request has ended', async ($, on) => {
+    const world = newWorld({ isRemote: true })
+    const { request } = await backgroundCall($, on, world)
+    await request()
+    world.goneShells = new Set([8])
+    await endTurn($, world)
+    expect(world.withdrawn).toBe(1)
+    expect(world.asked).toHaveLength(1)
+    expect(world.replies[0]?.text).toContain('the Bash command ended')
+    expect(world.logs.join('\n')).not.toContain('had already ended')
+  })
+  for (const [where, how] of [['Remote Control is off', {}], ['it could not be withdrawn', { isRemote: true, hasNoAskTool: true }]] as const) {
+    test(`stays where ${where}`, async ($, on) => {
+      const world = newWorld({ ...how, isUnanswered: true })
+      const { request } = await backgroundCall($, on, world)
+      await request()
+      await endTurn($, world)
+      expect(world.asked).toHaveLength(1)
+      expect(world.replies).toEqual([])
+    })
+  }
 })
 
 describe('arming D21', () => {

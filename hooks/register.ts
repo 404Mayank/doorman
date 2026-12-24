@@ -35,7 +35,10 @@ type Io = {
   setView: (view: PromptView | null, now: number) => Promise<void>
   open: (view: PromptView) => Promise<boolean>
   close: () => Promise<void>
-  ask: (question: string, options: { options: string[]; header: string }) => Promise<string>
+  // Whether a question asked now can be withdrawn, and has a reason to be (docs/spec.md § Approval dialog).
+  canWithdraw: () => Promise<boolean>
+  // Undefined when it gave no answer. Aborting `signal` takes the dialog down.
+  ask: (question: string, options: { options: string[]; header: string }, signal: AbortSignal | undefined) => Promise<string | undefined>
   log: (text: string) => void
   warn: (text: string) => void
 }
@@ -65,6 +68,9 @@ const told = new Set<string | undefined>()
 // The prompt the pane shows and since when it has been open, and the approve prompt last put to the user.
 let shown: { id: number; at: number } | undefined
 let askedPromptId: number | undefined
+// What withdraws each approval dialog now up. One still open this long after Claude's turn has ended is asked again.
+const asking = new Set<AbortController>()
+const REASK_MS = 1000
 // A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its pane opened is ignored.
 const SETTLE_MS = 500
 // The sudo last approved in the pane, which stays open for the password that sudo may ask for next:
@@ -267,15 +273,30 @@ const subagentsOf = async (runs: readonly Run[]): Promise<(Subagent | undefined)
   })
 }
 
+// Asks until there is an answer: a question withdrawn as Claude's turn ended is asked again, unless its request has ended.
+const askUntilAnswered = async (promptId: number, question: string, options: ReturnType<typeof askOptions>) => {
+  if (io === undefined) return { isWithdrawn: true }
+  const canWithdraw = await io.canWithdraw().catch(() => false)
+  do {
+    const up = new AbortController()
+    if (canWithdraw) asking.add(up)
+    const answer = await io.ask(question, options, canWithdraw ? up.signal : undefined).catch(() => undefined)
+    asking.delete(up)
+    if (answer !== undefined || !up.signal.aborted) return { answer }
+  } while (head(broker)?.id === promptId)
+  return { isWithdrawn: true }
+}
+
 // Approval is Claude Code's own question dialog: it takes the keyboard by itself and
-// reaches Remote Control (docs/gotchas.md § Mod API). The mod can't close it, so an
-// answer after the request ended does nothing. Other's text is the deny note; a dismissal denies.
-// It rejects for a dismissal and for a dialog that couldn't be shown, told apart only by its message.
+// reaches Remote Control (docs/gotchas.md § Mod API). It can outlast its request, and an
+// answer then does nothing. Other's text is the deny note; a dismissal denies.
+// A dismissal and a dialog that couldn't be shown both give no answer, told apart only by their message.
 const askApproval = async (view: PromptView, runs: readonly Run[], now: number) => {
   if (io === undefined) return
   const question = approveQuestion(view, now, utcOffsetMs, await subagentsOf(runs))
   if (question.length > MAX_QUESTION) return refuseTooLong(view.id, question.length, await io.now())
-  const answer = await io.ask(question, askOptions(view)).catch(() => undefined)
+  const { answer, isWithdrawn } = await askUntilAnswered(view.id, question, askOptions(view))
+  if (isWithdrawn) return
   const isApproved = answer === APPROVE || answer === RETYPE
   const replies = onAnswer(broker, view.id, isApproved ? { approve: true } : answer === undefined ? { dismissed: true } : { deny: answer === DENY ? '' : answer }, await io.now())
   // Never echo the answer: Other's text could be a mistyped password, and notices are kept in the transcript.
@@ -498,7 +519,14 @@ export const register: Register = (on, options) => {
         void $.ui.focus({ requestId: PANE, key: focusKey(view) }).catch(() => undefined)
         return opened.isPlaced
       },
-      ask: (question, options) => $.ui.ask(question, options),
+      // Set while Remote Control is on. Unlike $.ui.ask, $.agent.call needs the tool in the main loop's list.
+      canWithdraw: async () => (await $.env.get('CLAUDE_CODE_BRIDGE_SESSION_ID')) !== undefined && (await $.tool.list()).some(tool => tool.name === 'AskUserQuestion'),
+      ask: async (question, options, signal) => {
+        if (signal === undefined) return $.ui.ask(question, options)
+        const input = { questions: [{ question, header: options.header, multiSelect: false, options: options.options.map(label => ({ label, description: '' })) }] }
+        const { result } = await $.agent.call({ tool: 'AskUserQuestion', input }, { signal })
+        return (result as { answers?: Record<string, string> } | undefined)?.answers?.[question]
+      },
       close: async () => {
         await $.ui.close({ id: PANE })
         await update($, placedState, () => false)
@@ -602,6 +630,15 @@ export const register: Register = (on, options) => {
     } finally {
       if (!call.isBackground) await endCall(e.tool_use_id, await $.clock.now())
     }
+  })
+
+  // The Android app drops a question that is open as Claude's turn ends (docs/gotchas.md § Mod API), but
+  // keeps one asked after it. The wait lets the app finish with the turn first.
+  on('turn.complete', async ($, e, next) => {
+    const completed = await next(e)
+    const open = [...asking]
+    if (e.agentId === undefined && open.length > 0) $.clock.after(REASK_MS, () => open.forEach(up => up.abort()))
+    return completed
   })
 
   registerUi(on, {

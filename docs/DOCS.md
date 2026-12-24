@@ -36,8 +36,8 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
   - openSUSE Tumbleweed: sudo asks for root's password by default, which the pane doesn't say, and `faillock.conf` is in `/usr/etc/security`, which doorman doesn't read. Claude Code wasn't run there.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
 - "N more sudo request(s) wait": tests only. Live, the second request came after the dialog was drawn, and a dialog is never redrawn.
-- A way to close a leftover approval dialog: [anthropics/claude-code#106162](https://github.com/anthropics/claude-code/issues/106162) was closed as stale on 2026-12-10, so it needs a new issue.
-- The Android app drops a question that is open when Claude's turn ends ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). Not reported to anthropics/claude-code yet.
+- Closing every leftover approval dialog when its request ends: possible with `$.agent.call` ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)), not built. Only those up as a turn ends on Remote Control are closed.
+- The Android app drops a question that is open when Claude's turn ends ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). Not reported to anthropics/claude-code yet. doorman asks again after the turn (spec § Approval dialog).
 - Whether to tell Claude, through the system prompt, never to read doorman's FIFOs. It wouldn't stop a program that means to (spec § Security model).
 
 **To do by hand:** upload `assets/logo/social-preview.png` in the repo's settings. The history was published as it is: old commits hold only minor details of the dev machine (user, 2026-12-22: "i doubt they matter that much"). claude.ai's plugin directory refuses plugins with files in `bin/`.

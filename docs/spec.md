@@ -23,7 +23,7 @@ Residual risks:
 - In the first moment of a session, before `session.start` has set `PATH`, a `!` sudo goes to the real one. Claude's own commands can't: the engine awaits the hook before the first prompt. Seen 2026-12-22 on a slow CI machine; since then the variables are set first (§ Session start).
 - A user alias or shell function named `sudo` in Claude Code's shell snapshot would run instead of the shim. D28 arms D21 only after a verified shim request for a sudo listed in a sudo-only run, which shows that a bare `sudo` reaches the shim.
 - D21's root-shell exclusion is best effort: an editor or pager that sudo runs can still spawn a shell, and the doorman prompt is then the only review.
-- Approval runs through `$.ui.ask`, a `tool.call` of `AskUserQuestion` that passes every other installed plugin's hooks. A plugin that answers questions by itself would answer doorman's too. Deny comes first, which helps only against one that picks the first option, or the engine's idle auto-resolve.
+- Approval runs through a `tool.call` of `AskUserQuestion` that passes every other installed plugin's hooks. A plugin that answers questions by itself would answer doorman's too. Deny comes first, which helps only against one that picks the first option, or the engine's idle auto-resolve.
 - `su`, `doas` and polkit tools can't use the pane. `pkexec`, `run0` and polkit-backed commands such as `systemctl restart` open the desktop's own polkit dialog, outside Claude Code.
 
 ## Pieces
@@ -250,7 +250,7 @@ One request at a time: the head of the broker's queue. An approve request is ask
 
 ### Approval dialog
 
-- **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`. It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
+- **Asked with `$.ui.ask`** by `askApproval` in `hooks/register.ts`, with the text from `approveQuestion`, or with `$.agent.call` where it may have to be withdrawn (below). It takes the keyboard the way Claude Code's questions do, and it reaches Remote Control. Neither the question nor the answer reaches Claude (verified 2026-10-30, gotchas § Mod API).
 - **Shows,** in short lines, since it's read on a phone too (user, 2026-10-30):
   - `$ sudo …`;
   - for a subagent's or teammate's command (`subagentsOf` in `hooks/register.ts`, from `$.agent.list()`):
@@ -269,7 +269,10 @@ One request at a time: the head of the broker's queue. An approve request is ask
 - **The number** tells this question from a dialog an earlier request left up. A reload doesn't restart the numbers (D39): `syncUi` writes the highest one shown to `lastId` in `$.state` before the question is asked, and `session.start` goes on from there. `/clear`, `/resume` and `/branch` reset `$.state`, but not the module's own count. So a number could come back only if one of them and then a reload happened after the last request, with its dialog still up.
 - **Options:** Deny first, as the safe pick if the dialog were ever answered without a person, then Approve. While a password is remembered there's a third, "Approve, type password again" (`RETYPE`), which approves and forgets it (`onForget` in `hooks/broker.ts`), so sudo's prompt takes a fresh one. On a request that has ended it does neither.
 - **Other's text** is the deny note sent to Claude. The question warns never to type a password there. A dismissal denies.
-- **The mod can't close the dialog** (gotchas § Mod API: its own `tool.call` hooks never see its `$.ui.ask`). After a timeout or a run end it stays up, and a later answer only logs that the request had already ended, without repeating the answer, which could be a mistyped password (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
+- **Asked again when Claude's turn ends** (an agent's proposal, 2026-12-25), while Remote Control is on: the Android app drops a question open at that moment, and keeps one asked later (gotchas § Mod API). `REASK_MS` after the main loop's turn ends, doorman withdraws each dialog that was up then and asks the head's again (`askUntilAnswered` in `hooks/register.ts`), with the same text and deadline. One whose request has ended isn't asked again.
+  - In the terminal and a browser the dialog closes and opens once, back on Deny, and loses what was typed under Other.
+  - Not where `AskUserQuestion` is missing from the main loop's tools (`--disallowedTools`, a deny rule): `$.agent.call` can't ask there.
+- **Otherwise the dialog isn't closed when its request ends.** After a timeout or a run end it stays up, and a later answer only logs that the request had already ended, without repeating the answer, which could be a mistyped password (seen live 2026-10-30). So a `ui.render` hook on `AskUserQuestion` finds doorman's question by its request number (`askedPromptId`). Once that request is no longer the one asked, it draws "This request has ended, so any answer does nothing: press Esc to close it." above the engine's dialog.
 - **A reload closes the dialog,** on Remote Control too (gotchas § Live spike, § Mod API). Its request is lost with the module, and the new listener refuses the waiting sudo as it starts (§ Request protocol). Two cases still wait for the requester's own watchdog (`DOORMAN_WAIT`: twice the timeout, plus 15 s) or the end of the Bash call: no new listener starts, or the reload comes in the moment between removing a helper's FIFO and sending its password (D30), when the listener can't find it by name.
 
 ### Approval in the pane
