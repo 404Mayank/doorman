@@ -1,6 +1,6 @@
 {
   "name": "doorman",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Claude asks for sudo. You decide, command by command: approve each one, and type the password in a pane outside the conversation. Linux, terminal only.",
   "author": {
     "name": "Mayank",

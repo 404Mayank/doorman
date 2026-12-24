@@ -100,7 +100,7 @@ const questionText = (prompt: PromptView, ran: string, now: number, offsetMs: nu
     prompt.isPasswordHeld ? 'Password: remembered.' : 'Password, if sudo asks: type it at the computer.',
     'Other: a deny reason for Claude, never your password.',
     prompt.waiting > 0 ? `${prompt.waiting} more sudo request(s) wait after this one.` : undefined,
-    // The number tells this dialog from one left up by an earlier request; the mod can't close those.
+    // The number tells this dialog from one left up by an earlier request.
     `Run as root? (#${prompt.id}, answer by ${clockTime(prompt.expiresAt, offsetMs)})`,
   ]
     .filter(line => line !== undefined)
@@ -290,7 +290,7 @@ export const registerUi = (on: On, actions: Actions) => {
     )
   })
 
-  // The mod can't close its dialog, so one whose request has ended (a timeout, its Bash
+  // doorman doesn't close a dialog when its request ends, so one whose request has ended (a timeout, its Bash
   // call gone) says so above the question until the person dismisses it.
   on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
     const [first] = e.props.questions as { question?: string }[]
