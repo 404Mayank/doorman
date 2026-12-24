@@ -31,6 +31,10 @@ type World = {
   root: string
   /** What the plugin's own path resolves to, when it is a symlink. */
   realRoot?: string
+  /** The DOORMAN_DIR in Claude Code's environment, which a reload leaves there. */
+  dirBefore?: string
+  /** The directory the listener was given. */
+  dir?: string
   /** What the question dialog answers, in order; Deny once they run out. */
   answers: string[]
   /** Each question the dialog was asked, with its options. */
@@ -115,7 +119,7 @@ const test = (name: string, ...rest: [TestBody] | [TestOptions, TestBody]) => {
 const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: string, text: string) => void = () => undefined) => {
   world.clock = clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' } as Record<string, string>)[e.name] }))
+  on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin', DOORMAN_DIR: world.dirBefore } as Record<string, string | undefined>)[e.name] }))
   on('env.set', (_, e) => {
     world.steps.push(e.name)
     return { value: {} }
@@ -131,7 +135,10 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     world.steps.push('run')
     if (e.argv[3] === 'faillock') await world.faillockAfter
     if (e.argv[0] === 'sh' && e.argv[3] === 'faillock') return ran(world.faillock ?? FAILLOCK_HEADER)
-    if (e.argv[0] === 'sh' && e.argv[2]?.includes('PPID')) return ran(`${world.realRoot ?? e.argv[4]}\n100\n/run/user/1000\n`)
+    if (e.argv[0] === 'sh' && e.argv[2]?.includes('PPID')) {
+      const [, before = '/run/user/1000'] = /^(.*)\/doorman\/100$/.exec(e.argv[5] ?? '') ?? []
+      return ran(`${world.realRoot ?? e.argv[4]}\n100\n${before}\n`)
+    }
     if (e.argv[0] === 'id') return ran('tester\n')
     // Claude Code's children.
     if (e.argv[3] === 'children') return ran(world.goneShells?.has(8) ? '' : '/proc/8/status\n')
@@ -194,6 +201,7 @@ const stubOne = (on: Parameters<TestBody>[1], request: string, cmdline: (root: s
   stubCommon(on, world, onReply)
   on('process.spawn', async function* (_, e) {
     world.root = (e.argv[0] ?? '').replace(/\/bin\/doorman-listen$/, '')
+    world.dir = e.argv[1]
     for (const due of world.again === undefined ? [start] : [start, world.again]) {
       await Promise.race([due, ended])
       if (isOver) break
@@ -596,6 +604,32 @@ describe('a dialog left up', () => {
     for (const surface of ['terminal', 'mobile'] as const) {
       const ui = await $.ui.mount({ ...dialog('$ sudo true\nRun as root? (#1, answer by 07:00:00)'), surface })
       expect(await ui.find({ type: 'Text', text: /This request has ended/ })).toBeDefined()
+      await ui.unmount()
+    }
+  })
+
+  test('from before a reload is not taken for the request asked since', async ($, on) => {
+    const steps: unknown[] = []
+    const world = newWorld({ isUnanswered: true, onAsk: () => steps.push('asked') })
+    // What a reload would leave in $.state: request #1 was shown. Later reads see what doorman wrote.
+    let isRead = false
+    on('state.get', (_, e, next) => {
+      if (e.key !== 'lastId' || isRead) return next(e)
+      isRead = true
+      return { value: { value: 1, version: 1 } }
+    })
+    on('state.set', (_, e, next) => {
+      if (e.key === 'lastId') steps.push(e.value)
+      return next(e)
+    })
+    await oneRequest($, on, world)
+    const question = world.asked[0]?.question ?? ''
+    expect(askedPromptId(question)).toBe(2)
+    // Its own number is kept before it's on screen, for the next reload.
+    expect(steps).toEqual([2, 'asked'])
+    for (const [asked, hasEnded] of [['$ sudo true\nRun as root? (#1, answer by 07:00:00)', true], [question, false]] as const) {
+      const ui = await $.ui.mount({ ...dialog(asked), surface: 'terminal' })
+      expect((await ui.find({ type: 'Text', text: /This request has ended/ })) !== undefined).toBe(hasEnded)
       await ui.unmount()
     }
   })
@@ -1410,6 +1444,16 @@ describe('session start', () => {
     const world = flowWorld()
     await asked($, on, world, [])
     expect(world.steps.slice(0, 4)).toEqual(['run', 'DOORMAN_DIR', 'DOORMAN_WAIT', 'PATH'])
+  })
+  test('after a reload, listens in the directory it had before', async ($, on) => {
+    const world = newWorld({ dirBefore: '/tmp/doorman-abcdefgh/doorman/100' })
+    await oneRequest($, on, world)
+    expect(world.dir).toBe('/tmp/doorman-abcdefgh/doorman/100')
+  })
+  test("takes no other session's directory", async ($, on) => {
+    const world = newWorld({ dirBefore: '/tmp/doorman-abcdefgh/doorman/7' })
+    await oneRequest($, on, world)
+    expect(world.dir).toBe(DIR)
   })
   const said = (world: World) => world.logs.filter(line => line.includes('ptrace_scope'))
   test('says once when ptrace_scope turns remembering off', async ($, on) => {

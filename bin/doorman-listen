@@ -7,12 +7,24 @@ dir=$1
 umask 077
 mkdir -p "$dir"
 chmod 700 "$dir"
-rm -f "$dir/req"
-mkfifo "$dir/req"
-echo $$ >"$dir/listener.pid"
+# Opened before it takes its name, so no line written to it is ever lost. Read-write, so the
+# read end never sees EOF. A listener before this one had its own, which nobody reads any more.
+rm -f "$dir/req.new"
+mkfifo "$dir/req.new"
+exec 3<>"$dir/req.new"
+mv -f "$dir/req.new" "$dir/req"
 
-# Read-write, so the read end never sees EOF and no line is lost between writers.
-exec 3<>"$dir/req"
+# The sudos that still wait asked that earlier listener, before doorman reloaded, and nothing else
+# would answer them but their own watchdog. Listed before the pidfile names this listener: a sudo
+# that comes during the reload waits for that, and only then asks (doorman_ask in doorman-lib.sh).
+set -- "$dir"/r.*
+echo $$ >"$dir/listener.pid"
+for fifo do
+  [ -p "$fifo" ] || continue
+  printf 'deny\n%s\n' "doorman: this sudo was not run, because doorman reloaded while it waited, as it does when one of its settings changes. The user didn't refuse it: run it again if it's still needed." |
+    "${0%/*}/doorman-reply" "$fifo" || :
+done
+
 while IFS= read -r line <&3; do
   printf '%s\n' "$line"
 done

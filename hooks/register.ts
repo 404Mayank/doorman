@@ -1,4 +1,4 @@
-import { atom, update } from 'claude-code'
+import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
 import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
@@ -22,6 +22,7 @@ const REQUEST = /^(approve|password) ([0-9]+) (r\.[0-9]+\.[0-9]+)$/
 const promptState = atom({ plugin: 'doorman', key: 'prompt' } as const, null)
 const nowState = atom({ plugin: 'doorman', key: 'now' } as const, 0)
 const placedState = atom({ plugin: 'doorman', key: 'isPlaced' } as const, false)
+const lastIdState = atom({ plugin: 'doorman', key: 'lastId' } as const, 0)
 
 // What the machinery needs from the engine, as closures session.start builds over its
 // `$` (the engine wants `$` spelled at each call site, never passed around).
@@ -424,9 +425,12 @@ export const register: Register = (on, options) => {
     // One process, then the environment, before anything slower: until then a sudo the person types goes
     // straight to the real one. The path is resolved, as the scripts resolve themselves: a request must
     // come from this very one. With no runtime directory of the user's own (a container, some ssh logins,
-    // WSL), a private one in /tmp.
-    const setup = `readlink -f "$1"; echo $PPID; [ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX`
-    const [root = '', pidText = '', runtime = ''] = (await $.process.run(['sh', '-c', setup, 'sh', $.plugin.root])).stdout.split('\n')
+    // WSL), a private one in /tmp. After a reload, the one from before: sudos wait there, and commands
+    // already running go on asking there. Only this Claude Code's own, whose pid ends it: a session
+    // started from another's Bash inherits that one's DOORMAN_DIR.
+    const setup = `readlink -f "$1"; echo $PPID; case $2 in */doorman/$PPID) [ -O "$2" ] && echo "\${2%/doorman/*}" && exit;; esac; [ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX`
+    const before = (await $.env.get('DOORMAN_DIR')) ?? ''
+    const [root = '', pidText = '', runtime = ''] = (await $.process.run(['sh', '-c', setup, 'sh', $.plugin.root, before])).stdout.split('\n')
     const claudePid = Number(pidText)
     if (runtime === '' || !Number.isInteger(claudePid)) {
       $.ui.log("doorman can't start: it found no private directory for its requests; sudo works as it would without it.")
@@ -475,6 +479,9 @@ export const register: Register = (on, options) => {
       agents: () => $.agent.list(),
       setView: async (view, now) => {
         await update($, nowState, () => now)
+        // Before its question is asked, so no number on screen is used again after a reload. With no
+        // prompt too: one step fewer would let that view overtake an older one still being written.
+        await update($, lastIdState, last => Math.max(last, view?.id ?? 0))
         await update($, promptState, () => view)
       },
       open: async view => {
@@ -494,7 +501,9 @@ export const register: Register = (on, options) => {
       warn: text => $.ui.log(text),
     }
 
-    // $.state outlives a module reload but the broker doesn't: drop a prompt left from before.
+    // $.state outlives a module reload but the broker doesn't: drop a prompt left from before, and
+    // number on from it, in case its dialog is still up somewhere (docs/spec.md § Approval dialog).
+    broker.nextId = Math.max(broker.nextId, (await read($, lastIdState)) + 1)
     await update($, promptState, () => null)
     await $.ui.close({ id: PANE })
 

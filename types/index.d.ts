@@ -33,6 +33,8 @@ declare module 'claude-code' {
       isPlaced: boolean
       /** Bumped on each keystroke in the password field, to redraw its bullets. Never the text or its length. */
       typed: number
+      /** The highest request number shown so far. Kept over a reload, which would restart the numbers. */
+      lastId: number
     }
   }
 }

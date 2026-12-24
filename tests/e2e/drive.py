@@ -291,6 +291,82 @@ def approval_timeout():
     see("This request has ended")
 
 
+def listener_file():
+    return next(iter([*Path("/tmp").glob(LISTENER), *Path(RUNTIME).glob("doorman/*/listener.pid")]))
+
+
+def reload():
+    """Changes an option, for which Claude Code reloads doorman, and waits for the new listener."""
+    pidfile = listener_file()
+    before = pidfile.read_text().strip()
+    path = HOME / ".claude/settings.json"
+    settings = json.loads(path.read_text())
+    options = settings["pluginConfigs"]["doorman"]["options"]
+    options["timeoutSeconds"] = options.get("timeoutSeconds", 90) + 1
+    path.write_text(json.dumps(settings))
+    wait(lambda: pidfile.read_text().strip() not in ("", before), "reload of doorman")
+
+
+def refused_by_reload(out):
+    """The sudo that waited while doorman reloaded has just been refused, with a note that says why."""
+    wait(lambda: "ended" in out.read_text(), "end of the waiting sudo", 5)
+    if "doorman reloaded while it waited" not in out.read_text() or "uid=0" in out.read_text():
+        raise Failed(f"the waiting sudo got {out.read_text()!r}")
+
+
+def reloaded():
+    """A reload with a dialog up: Claude Code closes it, its sudo is refused at once, and no later request takes its number."""
+    sudoers("NOPASSWD: ALL")
+    out = HOME / "work/waiting"
+    # Without XDG_RUNTIME_DIR, the reloaded doorman has to find its directory in /tmp again.
+    for runtime in (RUNTIME, None):
+        start(runtime=runtime)
+        ask(f"BG sudo id >{out} 2>&1; echo ended >>{out}")
+        result("running in background")
+        question("$ sudo id")
+        reload()
+        refused_by_reload(out)
+        wait(lambda: "Run as root?" not in screen(), "end of the dialog")
+        ask("sudo whoami")
+        # Fails on a number seen before.
+        question("$ sudo whoami")
+        approve()
+        result("root")
+
+
+def reloaded_at_password():
+    """A reload while sudo waits for its password stops that sudo, and pam_faillock counts nothing."""
+    use_faillock()
+    out = HOME / "work/waiting"
+    start()
+    ask(f"BG sudo id >{out} 2>&1; echo ended >>{out}")
+    result("running in background")
+    question()
+    approve()
+    see("sudo needs your password")
+    reload()
+    refused_by_reload(out)
+    wait(lambda: not sudo_runs(), "end of sudo")
+    expect_failures(0)
+
+
+def sudo_during_reload():
+    """A sudo that comes after the old listener has gone and before the new one is up is asked about as ever."""
+    sudoers("NOPASSWD: ALL")
+    out = HOME / "work/during"
+    script = 'old=$(cat "$DOORMAN_DIR/listener.pid")\ntouch during.ready\nwhile kill -0 "$old" 2>/dev/null; do sleep 0.01; done\nsudo whoami\n'
+    (HOME / "work/during.sh").write_text(script)
+    start()
+    ask(f"BG sh during.sh >{out} 2>&1; echo ended >>{out}")
+    wait((HOME / "work/during.ready").exists, "start of the script")
+    reload()
+    pane_question("$ sudo whoami")
+    pane_approve()
+    wait(lambda: "ended" in out.read_text(), "end of the sudo")
+    if out.read_text() != "root\nended\n":
+        raise Failed(f"that sudo got {out.read_text()!r}")
+
+
 def nopasswd():
     sudoers("NOPASSWD: ALL")
     start()
@@ -692,7 +768,7 @@ def shell_command_interrupted():
 
 SCENARIOS = [
     approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_unseen, without_the_shim, denied_at_password, password_timeout, approval_timeout,
-    nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal, narrow_terminal_draft,
+    reloaded, reloaded_at_password, sudo_during_reload, nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal, narrow_terminal_draft,
     shell_command, shell_command_denied, shell_command_expanded, shell_command_narrow, shell_command_interrupted, monitor, background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
     last_try, locked_account, timeouts_cost_no_strike, interrupted, session_closed,
 ]  # fmt: skip

@@ -5,16 +5,17 @@
 doorman_ask() {
   DOORMAN_STATUS=deny
   DOORMAN_NOTE=
-  # The mod sets DOORMAN_DIR before its listener is up: a sudo typed right after the start waits for it.
+  # The mod sets DOORMAN_DIR before its listener is up, and a reload replaces the listener: a sudo
+  # that comes then waits for the new one.
   doorman_tries=100
-  while [ ! -s "$DOORMAN_DIR/listener.pid" ] && [ "$doorman_tries" -gt 0 ]; do
+  until doorman_listens; do
+    if [ "$doorman_tries" -eq 0 ]; then
+      DOORMAN_NOTE="doorman has stopped, so sudo was not run. Ask the user to restart Claude Code; don't call sudo another way."
+      return 0
+    fi
     sleep 0.1
     doorman_tries=$((doorman_tries - 1))
   done
-  if ! { [ -p "$DOORMAN_DIR/req" ] && kill -0 "$(cat "$DOORMAN_DIR/listener.pid" 2>/dev/null)" 2>/dev/null; }; then
-    DOORMAN_NOTE="doorman has stopped, so sudo was not run. Ask the user to restart Claude Code; don't call sudo another way."
-    return 0
-  fi
   doorman_id="$$.$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
   doorman_fifo="$DOORMAN_DIR/r.$doorman_id"
   if ! mkfifo -m 600 "$doorman_fifo"; then
@@ -34,6 +35,10 @@ doorman_ask() {
     deny | ok) IFS= read -r DOORMAN_NOTE <&4 ;;
   esac
   doorman_done
+}
+
+doorman_listens() {
+  [ -p "$DOORMAN_DIR/req" ] && [ -s "$DOORMAN_DIR/listener.pid" ] && kill -0 "$(cat "$DOORMAN_DIR/listener.pid")" 2>/dev/null
 }
 
 doorman_done() {
