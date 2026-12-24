@@ -12,7 +12,7 @@
 
 ## Current state
 
-v1 is built (2026-12-22, version 0.2.1): approval, the password pane, remembering, the lockout rules, the keyring option (D16), sudo for subagents (D5), background calls (D34) and packaging. The findings of two Opus security reviews are fixed (D31 to D36). The auto-approve option (D37) is tested with a fake `sudo`, not by hand with a password.
+v1 is built (2026-12-22; version 0.2.2 since 2026-12-25): approval, the password pane, remembering, the lockout rules, the keyring option (D16), sudo for subagents (D5), background calls (D34) and packaging. The findings of two Opus security reviews are fixed (D31 to D36). The auto-approve option (D37) is tested with a fake `sudo`, not by hand with a password.
 
 What the user asked of v1 (2026-12-22): "make sure its use is generilzable across at the very least across linux platforms running CC so other people can use it when released", with at most 3 distros tested. The GitHub repo is public since 2026-12-22. The desktop app and VS Code are left out for now: "say so in readme that this has only been tested in CLI claude code, maybe in the future" (2026-12-22).
 
