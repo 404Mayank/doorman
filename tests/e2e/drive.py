@@ -291,6 +291,39 @@ def approval_timeout():
     see("This request has ended")
 
 
+def reload():
+    """Changes an option, for which Claude Code reloads doorman, and waits for the new listener."""
+    pidfile = next(Path(RUNTIME).glob("doorman/*/listener.pid"))
+    before = pidfile.read_text()
+    path = HOME / ".claude/settings.json"
+    settings = json.loads(path.read_text())
+    settings["pluginConfigs"]["doorman"]["options"]["timeoutSeconds"] += 1
+    path.write_text(json.dumps(settings))
+    wait(lambda: pidfile.exists() and pidfile.read_text().strip() not in ("", before.strip()), "reload of doorman")
+
+
+def reloaded():
+    """A reload with a dialog up: Claude Code closes it, its sudo never runs, and no later request takes its number."""
+    sudoers("NOPASSWD: ALL")
+    out = HOME / "work/waiting"
+    # Long enough for a slow machine to reload before the request times out.
+    start(timeoutSeconds=15)
+    ask(f"BG sudo id >{out} 2>&1; echo ended >>{out}")
+    result("running in background")
+    question("$ sudo id")
+    reload()
+    wait(lambda: "Run as root?" not in screen(), "end of the dialog")
+    # Only its own watchdog still answers it.
+    wait(lambda: "ended" in out.read_text(), "end of the waiting sudo", 60)
+    if "no answer came in time" not in out.read_text():
+        raise Failed(f"the waiting sudo got {out.read_text()!r}")
+    ask("sudo whoami")
+    # Fails on a number seen before.
+    question("$ sudo whoami")
+    approve()
+    result("root")
+
+
 def nopasswd():
     sudoers("NOPASSWD: ALL")
     start()
@@ -692,7 +725,7 @@ def shell_command_interrupted():
 
 SCENARIOS = [
     approve_and_type, remembered, wrong_then_right, wrong_twice, denied, denied_unseen, without_the_shim, denied_at_password, password_timeout, approval_timeout,
-    nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal, narrow_terminal_draft,
+    reloaded, nopasswd, two_sudos, parallel_calls, zsh, no_runtime_dir, narrow_terminal, narrow_terminal_draft,
     shell_command, shell_command_denied, shell_command_expanded, shell_command_narrow, shell_command_interrupted, monitor, background, background_denied, moved_to_background, subagent_background, long_command, symlinked_plugin, sudo_function,
     last_try, locked_account, timeouts_cost_no_strike, interrupted, session_closed,
 ]  # fmt: skip

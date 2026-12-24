@@ -597,6 +597,32 @@ describe('a dialog left up', () => {
     }
   })
 
+  test('from before a reload is not taken for the request asked since', async ($, on) => {
+    const steps: unknown[] = []
+    const world = newWorld({ isUnanswered: true, onAsk: () => steps.push('asked') })
+    // What a reload would leave in $.state: request #1 was shown. Later reads see what doorman wrote.
+    let isRead = false
+    on('state.get', (_, e, next) => {
+      if (e.key !== 'lastId' || isRead) return next(e)
+      isRead = true
+      return { value: { value: 1, version: 1 } }
+    })
+    on('state.set', (_, e, next) => {
+      if (e.key === 'lastId') steps.push(e.value)
+      return next(e)
+    })
+    await oneRequest($, on, world)
+    const question = world.asked[0]?.question ?? ''
+    expect(askedPromptId(question)).toBe(2)
+    // Its own number is kept before it's on screen, for the next reload.
+    expect(steps).toEqual([2, 'asked'])
+    for (const [asked, hasEnded] of [['$ sudo true\nRun as root? (#1, answer by 07:00:00)', true], [question, false]] as const) {
+      const ui = await $.ui.mount({ ...dialog(asked), surface: 'terminal' })
+      expect((await ui.find({ type: 'Text', text: /This request has ended/ })) !== undefined).toBe(hasEnded)
+      await ui.unmount()
+    }
+  })
+
   test('leaves other questions alone', async ($, on) => {
     const world = newWorld()
     stubOne(on, 'approve 10 r.10.5', () => '/usr/bin/python3\0', world)
