@@ -414,9 +414,12 @@ export const register: Register = (on, options) => {
     // One process, then the environment, before anything slower: until then a sudo the person types goes
     // straight to the real one. The path is resolved, as the scripts resolve themselves: a request must
     // come from this very one. With no runtime directory of the user's own (a container, some ssh logins,
-    // WSL), a private one in /tmp.
-    const setup = `readlink -f "$1"; echo $PPID; [ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX`
-    const [root = '', pidText = '', runtime = ''] = (await $.process.run(['sh', '-c', setup, 'sh', $.plugin.root])).stdout.split('\n')
+    // WSL), a private one in /tmp. After a reload, the one from before: sudos wait there, and commands
+    // already running go on asking there. Only this Claude Code's own, whose pid ends it: a session
+    // started from another's Bash inherits that one's DOORMAN_DIR.
+    const setup = `readlink -f "$1"; echo $PPID; case $2 in */doorman/$PPID) [ -O "$2" ] && echo "\${2%/doorman/*}" && exit;; esac; [ -w "$XDG_RUNTIME_DIR" ] && echo "$XDG_RUNTIME_DIR" || mktemp -d /tmp/doorman-XXXXXXXX`
+    const before = (await $.env.get('DOORMAN_DIR')) ?? ''
+    const [root = '', pidText = '', runtime = ''] = (await $.process.run(['sh', '-c', setup, 'sh', $.plugin.root, before])).stdout.split('\n')
     const claudePid = Number(pidText)
     if (runtime === '' || !Number.isInteger(claudePid)) {
       $.ui.log("doorman can't start: it found no private directory for its requests; sudo works as it would without it.")

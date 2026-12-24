@@ -237,14 +237,55 @@ run_cases() {
   grep -q '^REAL \[-A\] \[-k\] \[id\]' "$tmp/o"
   check 'a sudo that comes before the listener waits for it' $?
 
-  # A dead listener means an immediate deny, never a fall-through.
+  # A reload: the new listener refuses the sudos and the helpers the old one leaves waiting, and
+  # their FIFOs in another session's directory are not touched.
+  other=$tmp/other-session
+  mkdir "$other"
+  mkfifo "$other/r.1.1"
+  exec 6<>"$other/r.1.1"
+  $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e" &
+  shim=$!
+  IFS= read -r request <&5
+  $SH "$bin/doorman-askpass" 'prompt' >"$tmp/o2" 2>"$tmp/e2" &
+  helper=$!
+  IFS= read -r request <&5
+  kill "$listener"
+  wait "$listener" 2>/dev/null
+  # One that comes before the new listener is up is not refused: it waits, and is asked.
+  $SH "$bin/sudo" id >"$tmp/o3" 2>&1 &
+  early=$!
+  sleep 0.5
+  mkfifo "$tmp/out3"
+  start=$(date +%s)
+  $SH "$bin/doorman-listen" "$DOORMAN_DIR" >"$tmp/out3" &
+  listener=$!
+  exec 5<"$tmp/out3"
+  wait $shim
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q '^doorman: this sudo was not run, because doorman reloaded' "$tmp/e" && [ $(($(date +%s) - start)) -le 2 ]
+  check 'a reload refuses a waiting sudo at once' $?
+  wait $helper
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o2" ] && grep -q '^doorman: this sudo was not run, because doorman reloaded' "$tmp/e2" && [ $(($(date +%s) - start)) -le 2 ]
+  check 'a reload refuses a waiting askpass helper at once' $?
+  respond 'exec\n'
+  wait $early
+  [ "$(cat "$tmp/o3")" = 'REAL [-A] [-k] [id] askpass=doorman-askpass' ]
+  check 'a sudo that comes during a reload is asked by the new listener' $?
+  printf 'untouched\n' >&6
+  IFS= read -r line <&6
+  exec 6<&-
+  [ "$line" = untouched ]
+  check "a reload leaves another session's requests alone" $?
+
+  # A dead listener that no other follows means a deny, never a fall-through.
   kill "$listener"
   wait "$listener" 2>/dev/null
   start=$(date +%s)
   $SH "$bin/sudo" true >"$tmp/o" 2>"$tmp/e"
   status=$?
-  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "doorman has stopped, so sudo was not run" "$tmp/e" && [ $(($(date +%s) - start)) -le 1 ]
-  check 'a dead listener denies at once' $?
+  [ $status -eq 1 ] && [ ! -s "$tmp/o" ] && grep -q "doorman has stopped, so sudo was not run" "$tmp/e" && [ $(($(date +%s) - start)) -le 15 ]
+  check 'a dead listener denies once no other has come' $?
   teardown
 }
 
