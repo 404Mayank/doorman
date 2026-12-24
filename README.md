@@ -30,7 +30,7 @@ Then restart Claude Code.
 
 - **Linux**, with `sudo` or `sudo-rs` and GNU findutils. Tested on Ubuntu 26.10 (sudo-rs), Fedora 45 and Arch. It doesn't work on Alpine, whose BusyBox `find` can't run the check doorman makes before it sends a password.
 - **A sudo that asks for one password.** One-time codes and other second prompts aren't supported: doorman takes a second question from the same `sudo` to mean the password was wrong.
-- **Claude Code's command-line app, in a terminal.** That is the only place doorman has been tested. The desktop app and the VS Code extension aren't supported for now, and may be later. In `claude -p`, `sudo` is refused with a message, since nobody can answer. Tested on version 2.1.355. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
+- **Claude Code's command-line app, in a terminal.** That is the only place doorman has been tested. The desktop app and the VS Code extension aren't supported for now, and may be later. In `claude -p`, `sudo` is refused with a message, since nobody can answer. Tested on versions 2.1.355, 2.1.357 and 2.1.358. Mods need 2.1.287 or later, and versions before 2.1.355 are untested with this release. Check yours with `claude --version`.
 - **`secret-tool`** and a running keyring, only if you turn on saving the password.
 
 ## What it looks like
@@ -72,12 +72,12 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 ## How it behaves
 
 - **When Claude uses it.** doorman tells Claude it can use `sudo`, but only when the task really needs root. With [YOLO](#yolo) on, it doesn't say so.
-- **Remembering.** A typed password is kept in memory for 5 minutes, so the next command needs only Approve. To drop it, choose **Approve, type password again** in the dialog: doorman forgets it, deletes it from the keyring if it was saved there, and the pane asks for a new one. **Forget password** does the same without approving anything, but you will rarely see it: the pane opens only when there is no password to send, so the button shows only if you typed one for another `sudo` while this one waited.
+- **Remembering.** A typed password is kept in memory for 5 minutes, so the next command needs only Approve. To drop it, choose **Approve, type password again** in the dialog: doorman forgets it, deletes it from the keyring if it was saved there, and the pane asks for a new one. **Forget password** does the same without approving anything. That button is in doorman's own pane, so you see it when doorman asks about a `!` command while a password is remembered, or if you typed one for another `sudo` while this one waited for its own.
 - **Permission prompts.** A command made only of `sudo` calls skips Claude Code's own permission prompt and the auto mode check: doorman's question is its only review. One too long for the question to show whole gets both. Your own permission rules and hooks still apply. The first `sudo` of a session may still get both. A command that mixes `sudo` with anything else gets Claude Code's usual review, and then doorman's.
 - **Passwordless commands.** A `NOPASSWD` command still needs your approval. It never asks for a password.
 - **Your own `!` commands.** Claude Code can't show its question while a `!` command runs, so doorman asks about a `sudo` in one, or in a script it starts, in its own pane. The focus starts on Deny: to approve, press → and then Enter. The same pane then asks for the password if `sudo` wants one. If a request like that appears and you didn't just run something, deny it.
 - **Several at once.** Requests are asked one at a time.
-- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. The Android app drops a question that is still open when Claude finishes its reply, as can happen with a `sudo` in the background: answer that one at the computer or on claude.ai. After a request times out, its question can stay on screen: press Esc.
+- **From your phone.** With [Remote Control](https://code.claude.com/docs/en/remote-control), you can answer the approval question on your phone (tested on Android). A password can only be typed at the computer, and a `!` command's `sudo` can only be approved there. The Android app drops a question that is still open when Claude finishes its reply, as can happen with a `sudo` in the background: answer that one at the computer or on claude.ai. After a request times out, its question can stay on screen, and answering it does nothing. In the terminal, press Esc to close it.
 - **Subagents** can't use `sudo` unless you turn on **Let subagents ask for sudo**.
 
 ## What it refuses
@@ -87,7 +87,7 @@ The blocks show doorman's wording. Claude Code decides how the dialog and the pa
 - A request you don't answer in time (90 seconds by default).
 - A `sudo` command too long to show you whole (about 1,500 characters). Claude is told to put long content in a file first. A long Bash command around a short `sudo` is cut in the question, which says by how much.
 - A third password try on one `sudo`. After two wrong ones, doorman stops it.
-- Any `sudo`, if doorman's listener has stopped during the session.
+- Any `sudo`, if doorman's listener has stopped during the session. It waits up to 10 seconds for the listener first.
 
 If doorman can't start at all, it says so, and `sudo` behaves as it would without the mod.
 
