@@ -12,7 +12,7 @@
 
 ## Current state
 
-v1 is built (2026-12-22; version 0.2.3 since 2026-12-25): approval, the password pane, remembering, the lockout rules, the keyring option (D16), sudo for subagents (D5), background calls (D34) and packaging. The findings of two Opus security reviews are fixed (D31 to D36). The auto-approve option (D37) is tested with a fake `sudo`, not by hand with a password.
+v1 is built (2026-12-22; version 0.2.4 since 2026-12-25): approval, the password pane, remembering, the lockout rules, the keyring option (D16), sudo for subagents (D5), background calls (D34) and packaging. The findings of two Opus security reviews are fixed (D31 to D36). The auto-approve option (D37) is tested with a fake `sudo`, not by hand with a password.
 
 What the user asked of v1 (2026-12-22): "make sure its use is generilzable across at the very least across linux platforms running CC so other people can use it when released", with at most 3 distros tested. The GitHub repo is public since 2026-12-22. The desktop app and VS Code are left out for now: "say so in readme that this has only been tested in CLI claude code, maybe in the future" (2026-12-22).
 
@@ -27,6 +27,7 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
 | On Remote Control, with the Android app and claude.ai in Chrome: approve and deny, during a turn and after it, and a reload with the question up; on the phone also a timeout, and an approval followed by the user's password at the computer | by hand | 2026-12-25, 2.1.357 |
 | The `!` approval pane in tmux with a fake `sudo` first in `PATH`, at 100 and 200 columns: the arrows, Deny, Approve, a long command without a password | by hand | 2026-12-22, 2.1.355 |
 | The system prompt's sudo note (D38), against a stand-in API with a fake `sudo`: in the main session's requests, not in a subagent's, with auto-approve on, or in `-p` | by hand | 2026-12-22, 2.1.355 |
+| Closing the question, in tmux with a fake `sudo`: at its timeout with Remote Control on and off, in auto and plan mode, with a second one queued, asked again after a turn, with a reload, and left up where `AskUserQuestion` is disallowed. Not looked at on a phone: the log shows the cancel being sent | by hand | 2026-12-25, 2.1.358 |
 | Installing from a local folder and from GitHub, with no login | by hand | 2026-12-22 |
 
 **Still open:**
@@ -36,11 +37,9 @@ What the user asked of v1 (2026-12-22): "make sure its use is generilzable acros
   - openSUSE Tumbleweed: sudo asks for root's password by default, which the pane doesn't say, and `faillock.conf` is in `/usr/etc/security`, which doorman doesn't read. Claude Code wasn't run there.
 - How often the auto-mode classifier blocks mixed or non-strict commands that contain sudo (D21's cost).
 - "N more sudo request(s) wait": tests only. Live, the second request came after the dialog was drawn, and a dialog is never redrawn.
-- Closing every leftover approval dialog when its request ends: possible with `$.agent.call` ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)), not built. Only those up as a turn ends on Remote Control are closed.
 - The Android app drops a question that is open when Claude's turn ends ([gotchas](./gotchas.md#mod-api-claude-code-21308-docs)). doorman asks again after the turn (spec § Approval dialog), which can go once [anthropics/claude-code#120341](https://github.com/anthropics/claude-code/issues/120341) is fixed.
-- Whether to tell Claude, through the system prompt, never to read doorman's FIFOs. It wouldn't stop a program that means to (spec § Security model).
 
-**To do by hand:** upload `assets/logo/social-preview.png` in the repo's settings. The history was published as it is: old commits hold only minor details of the dev machine (user, 2026-12-22: "i doubt they matter that much"). claude.ai's plugin directory refuses plugins with files in `bin/`.
+**Publishing:** the history was published as it is: old commits hold only minor details of the dev machine (user, 2026-12-22: "i doubt they matter that much"). claude.ai's plugin directory refuses plugins with files in `bin/`.
 
 **CI** (`.github/workflows/`): `ci.yml` runs everything but the containers on each push and pull request, and releases a new `version` from `main`. `e2e.yml` runs the container tests when the code changes, and weekly against the newest Claude Code.
 
