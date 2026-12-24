@@ -152,7 +152,7 @@ export const head = (broker: Broker): Prompt | undefined => broker.queue[0]
 
 // A request asked only after others gets a full timeout from then, but never more than
 // twice the timeout from its arrival (the requester's watchdog, DOORMAN_WAIT, allows that).
-const promote = (broker: Broker, now: number) => {
+export const promote = (broker: Broker, now: number) => {
   const first = broker.queue[0]
   if (first === undefined || first.isAsked) return
   first.isAsked = true

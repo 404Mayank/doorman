@@ -81,7 +81,9 @@ type World = {
   isRemote?: boolean
   /** Claude's tools lack AskUserQuestion. */
   hasNoAskTool?: boolean
-  /** How many questions were withdrawn. The first asked while Remote Control is on stays up until then. */
+  /** Claude's tools are listed only once this resolves. */
+  toolsAfter?: Promise<void>
+  /** How many questions doorman closed. */
   withdrawn: number
   /** The command pid 8, the top shell above pid 10, runs: UNLISTED by default. */
   shellCommand?: string
@@ -128,7 +130,10 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
   world.clock = clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', (_, e) => ({ value: ({ XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin', DOORMAN_DIR: world.dirBefore, CLAUDE_CODE_BRIDGE_SESSION_ID: world.isRemote ? 'session_1' : undefined } as Record<string, string | undefined>)[e.name] }))
-  on('tool.list', () => ({ value: world.hasNoAskTool ? [] : [{ name: 'AskUserQuestion', description: '', mcp: false }] }))
+  on('tool.list', async () => {
+    await world.toolsAfter
+    return { value: world.hasNoAskTool ? [] : [{ name: 'AskUserQuestion', description: '', mcp: false }] }
+  })
   on('env.set', (_, e) => {
     world.steps.push(e.name)
     return { value: {} }
@@ -182,26 +187,30 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
     onReply(fifo, text)
     return ran('', world.isDeliveryBroken && text.startsWith('ok\n') ? 1 : 0)
   })
-  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
-    const questions = e.questions
-    const [first] = questions
-    const question = first?.question ?? ''
-    world.asked.push({ question, options: (first?.options ?? []).map(option => option.label) })
-    world.onAsk?.()
-    if (world.isUnanswered) await ended
-    if (world.asked.length === 2) await world.answerAfter
-    if (world.isDismissed || world.isUnanswered) return { deny: 'dismissed' }
-    return { result: { questions, answers: { [question]: world.answers.shift() ?? DENY } } }
-  })
-  // The same dialog, asked so that it can be withdrawn.
-  on('agent.call', async (_, e, next) => {
-    const [first] = e.input.questions as { question: string; options: { label: string }[] }[]
-    const { question = '', options = [] } = first ?? {}
+  // The question dialog's answers, or undefined when it gives none.
+  const answersTo = async (questions: readonly { question: string; options: readonly { label: string }[] }[]) => {
+    const { question = '', options = [] } = questions[0] ?? {}
     world.asked.push({ question, options: options.map(option => option.label) })
-    if (world.asked.length > 1) return { value: { result: { answers: { [question]: world.answers.shift() ?? DENY } } } }
-    await Promise.race([new Promise<void>(resolve => next.signal.addEventListener('abort', () => resolve())), ended])
+    world.onAsk?.()
+    if (world.isUnanswered) {
+      await ended
+      return undefined
+    }
+    if (world.asked.length === 2) await world.answerAfter
+    return world.isDismissed ? undefined : { [question]: world.answers.shift() ?? DENY }
+  }
+  // Asked with $.ui.ask, which can't be closed.
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const answers = await answersTo(e.questions)
+    return answers === undefined ? { deny: 'dismissed' } : { result: { questions: e.questions, answers } }
+  })
+  // The same dialog asked with $.agent.call, which can.
+  on('agent.call', async (_, e, next) => {
+    if (world.hasNoAskTool) return { value: { deny: 'no such tool' } }
+    const closed = new Promise<undefined>(resolve => next.signal.addEventListener('abort', () => resolve(undefined)))
+    const answers = await Promise.race([answersTo(e.input.questions as Parameters<typeof answersTo>[0]), closed])
     if (next.signal.aborted) world.withdrawn += 1
-    return { value: { deny: 'withdrawn' } }
+    return { value: answers === undefined ? { deny: 'dismissed' } : { result: { answers } } }
   })
   on('fs.list', () => ({ value: [{ name: '4', kind: 'other', size: 0, mtimeMs: 0, isLink: true }] }))
   on('ui.open', async (_, e) => {
@@ -320,9 +329,10 @@ describe('approval in the question dialog', () => {
 // A scripted listener for whole requests: each shim pid execs into the real sudo once
 // it's answered `exec`, and its askpass helper (pid + 40) then asks for the password.
 // `reused`: a sudo's pid that is an ordinary process's by now. `callEnds`: once it resolves, pid 10's Bash call ends.
-type Flow = World & { execed: Set<number>; gone: Set<number>; reused?: number; callEnds?: Promise<void>; wake?: () => void }
-// Each in a Bash call of its own, under top shells 8 and 9.
-const SUDOS: Record<number, { args: string; shell: number }> = { 10: { args: 'true', shell: 8 }, 11: { args: 'id', shell: 9 } }
+// `heldUntil`: what the step `hold` waits for.
+type Flow = World & { execed: Set<number>; gone: Set<number>; reused?: number; callEnds?: Promise<void>; heldUntil?: Promise<void>; wake?: () => void }
+// By top shell, 8 or 9: 10 and 12 are in one Bash call, 11 in another.
+const SUDOS: Record<number, { args: string; shell: number }> = { 10: { args: 'true', shell: 8 }, 11: { args: 'id', shell: 9 }, 12: { args: 'ls', shell: 8 } }
 
 const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => {
   stubCommon(on, world, (fifo, text) => {
@@ -338,8 +348,9 @@ const stubFlow = (on: Parameters<TestBody>[1], world: Flow, steps: string[]) => 
     for (const step of steps) {
       // `wait`: until each request so far has its reply.
       while (step === 'wait' && world.replies.length < sent && !isOver) await new Promise<void>(resolve => void (world.wake = resolve))
+      if (step === 'hold') await Promise.race([world.heldUntil, ended])
       if (isOver) break
-      if (step === 'wait') continue
+      if (step === 'wait' || step === 'hold') continue
       sent += 1
       yield { stream: 'stdout', text: `${step}\n` }
     }
@@ -1073,7 +1084,132 @@ describe('a Bash call in the background', () => {
     await world.clock?.advance(1000)
     await settle()
     expect(world.replies[0]?.text).toContain('the Bash command ended')
+    expect(world.withdrawn).toBe(1)
   })
+})
+
+describe('the question of a request that ends', () => {
+  const advance = async (world: World, ms: number) => {
+    await world.clock?.advance(ms)
+    await settle()
+  }
+  const PARALLEL = ['approve 11 r.11.7', 'approve 10 r.10.7']
+
+  for (const [where, isRemote] of [['on Remote Control', true], ['without it', false]] as const) {
+    test(`is closed at its timeout, ${where}, and not asked again`, async ($, on) => {
+      const world = newWorld({ isRemote, isUnanswered: true })
+      await oneRequest($, on, world)
+      await advance(world, 89_000)
+      expect(world.withdrawn).toBe(0)
+      await advance(world, 1000)
+      expect(world.withdrawn).toBe(1)
+      await advance(world, 5000)
+      expect(world.asked).toHaveLength(1)
+      expect(world.replies).toHaveLength(1)
+      expect(world.replies[0]?.text).toContain('nobody answered the approval question in time')
+      expect(world.logs.join('\n')).not.toContain('had already ended')
+    })
+  }
+  test("stays, and says so, where Claude's tools lack AskUserQuestion", async ($, on) => {
+    const world = newWorld({ hasNoAskTool: true, isUnanswered: true })
+    await oneRequest($, on, world)
+    await advance(world, 90_000)
+    expect(world.withdrawn).toBe(0)
+    expect(world.asked).toHaveLength(1)
+    const question = world.asked[0]?.question ?? ''
+    const ui = await $.ui.mount({ plugin: 'doorman', component: 'AskUserQuestion', props: { tool: 'AskUserQuestion', questions: [{ question, header: 'doorman sudo', options: [] }] as unknown[] }, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /This request has ended/ })).toBeDefined()
+    await ui.unmount()
+  })
+  test('stays while its request waits, also when one queued behind it ends', async ($, on) => {
+    const world = flowWorld({ isUnanswered: true })
+    await asked($, on, world, PARALLEL)
+    world.gone.add(10)
+    await advance(world, 5000)
+    expect(world.withdrawn).toBe(0)
+    expect(world.asked).toHaveLength(1)
+  })
+  test('is never asked if that was before it could be', async ($, on) => {
+    let list = () => {}
+    const world = newWorld({ toolsAfter: new Promise<void>(resolve => void (list = resolve)) })
+    await oneRequest($, on, world)
+    world.goneShells = new Set([10])
+    await advance(world, 1000)
+    list()
+    await settle()
+    expect(world.asked).toEqual([])
+  })
+
+  // A Bash call with one sudo approved and another being asked about ends, and both sudos with it.
+  const endWithTwo = async ($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], world: Flow, steps: string[], after: number) => {
+    let finish = () => {}
+    world.callEnds = new Promise<void>(resolve => void (finish = resolve))
+    world.onAsk = () => void (world.isUnanswered = world.asked.length > 1)
+    await asked($, on, world, steps)
+    expect(world.asked).toHaveLength(2)
+    await advance(world, after)
+    world.gone.add(10).add(12)
+    finish()
+    await settle()
+    expect(world.withdrawn).toBe(1)
+  }
+  test('is closed when its Bash call ends after an approved sudo', async ($, on) => {
+    await endWithTwo($, on, flowWorld({ answers: [APPROVE] }), ['approve 10 r.10.7', 'wait', 'approve 12 r.12.7'], 0)
+  })
+  test('gives the next one its full time then', async ($, on) => {
+    const world = flowWorld({ answers: [APPROVE] })
+    await endWithTwo($, on, world, ['approve 10 r.10.7', 'wait', 'approve 12 r.12.7', 'approve 11 r.11.7'], 60_000)
+    await advance(world, 500)
+    // 60 s + 90 s, at +0530: the clock starts at 0.
+    expect(world.asked[2]?.question).toContain('answer by 05:32:30')
+  })
+
+  // A key meant for the closed one could otherwise approve the next.
+  test('is followed by the next one only 500 ms after it closed', async ($, on) => {
+    const world = flowWorld({ isUnanswered: true })
+    await asked($, on, world, PARALLEL)
+    await advance(world, 90_000)
+    expect(world.withdrawn).toBe(1)
+    await advance(world, 499)
+    expect(world.asked).toHaveLength(1)
+    await advance(world, 1)
+    expect(world.asked).toHaveLength(2)
+  })
+  test('also by one whose request comes in that time', async ($, on) => {
+    let request = () => {}
+    const world = flowWorld({ isUnanswered: true, heldUntil: new Promise<void>(resolve => void (request = resolve)) })
+    await asked($, on, world, ['approve 11 r.11.7', 'hold', 'approve 10 r.10.7'])
+    await advance(world, 90_200)
+    request()
+    await settle()
+    await advance(world, 299)
+    expect(world.asked).toHaveLength(1)
+    await advance(world, 1)
+    expect(world.asked).toHaveLength(2)
+  })
+  test('and by none whose request ends in that time', async ($, on) => {
+    let finish = () => {}
+    const world = flowWorld({ isUnanswered: true, callEnds: new Promise<void>(resolve => void (finish = resolve)) })
+    await asked($, on, world, PARALLEL)
+    await advance(world, 90_000)
+    finish()
+    await settle()
+    await advance(world, 500)
+    expect(world.asked).toHaveLength(1)
+    expect(replyTo(world, 10)[0]).toContain('the Bash command ended')
+  })
+})
+
+test('the password pane closes when its Bash call ends with its sudo', async ($, on) => {
+  let finish = () => {}
+  const world = flowWorld({ answers: [APPROVE], callEnds: new Promise<void>(resolve => void (finish = resolve)) })
+  await asked($, on, world)
+  expect(world.opened).toHaveLength(1)
+  const before = world.closes
+  world.gone.add(10).add(50)
+  finish()
+  await settle()
+  expect(world.closes).toBe(before + 1)
 })
 
 // The end of a turn of the main loop, or of `agentId`'s, and the second after it.
@@ -1087,6 +1223,7 @@ const endTurn = async ($: Parameters<TestBody>[0], world: World, agentId?: strin
 describe("a question still up when Claude's turn ends, on Remote Control", () => {
   test('is asked again, once, and the new answer counts', async ($, on) => {
     const world = newWorld({ isRemote: true, answers: [APPROVE] })
+    world.onAsk = () => void (world.isUnanswered = world.asked.length === 1)
     const { request } = await backgroundCall($, on, world)
     await request()
     expect(world.asked).toHaveLength(1)
@@ -1096,8 +1233,19 @@ describe("a question still up when Claude's turn ends, on Remote Control", () =>
     expect(world.asked[1]).toEqual(world.asked[0])
     expect(world.replies).toEqual([{ fifo: `${DIR}/r.10.5`, text: 'exec\n' }])
   })
+  test('is asked again too when it came just after the end', async ($, on) => {
+    const world = newWorld({ isRemote: true, answers: [APPROVE] })
+    world.onAsk = () => void (world.isUnanswered = world.asked.length === 1)
+    const { request } = await backgroundCall($, on, world)
+    await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    await request()
+    expect(world.asked).toHaveLength(1)
+    await world.clock?.advance(1000)
+    await settle()
+    expect(world.asked).toHaveLength(2)
+  })
   test("stays through the end of a subagent's turn", async ($, on) => {
-    const world = newWorld({ isRemote: true })
+    const world = newWorld({ isRemote: true, isUnanswered: true })
     const { request } = await backgroundCall($, on, world)
     await request()
     await endTurn($, world, 'a1')
@@ -1105,7 +1253,7 @@ describe("a question still up when Claude's turn ends, on Remote Control", () =>
     expect(world.asked).toHaveLength(1)
   })
   test('is taken down, and not asked again, once its request has ended', async ($, on) => {
-    const world = newWorld({ isRemote: true })
+    const world = newWorld({ isRemote: true, isUnanswered: true })
     const { request } = await backgroundCall($, on, world)
     await request()
     world.goneShells = new Set([8])
@@ -1121,6 +1269,7 @@ describe("a question still up when Claude's turn ends, on Remote Control", () =>
       const { request } = await backgroundCall($, on, world)
       await request()
       await endTurn($, world)
+      expect(world.withdrawn).toBe(0)
       expect(world.asked).toHaveLength(1)
       expect(world.replies).toEqual([])
     })
@@ -1497,7 +1646,7 @@ describe('the Monitor tool', () => {
 
 test('Approve, type password again on a request that has ended forgets nothing', { options: { rememberAcrossSessions: true } }, async ($, on) => {
   let end = () => {}
-  const world = flowWorld({ answers: [APPROVE, RETYPE], saved: 'old', answerAfter: new Promise<void>(resolve => void (end = resolve)) })
+  const world = flowWorld({ hasNoAskTool: true, answers: [APPROVE, RETYPE], saved: 'old', answerAfter: new Promise<void>(resolve => void (end = resolve)) })
   await asked($, on, world, TWO)
   expect(world.asked).toHaveLength(2)
   // The second request's process goes while its question is up.

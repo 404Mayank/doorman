@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ProcessRunInit, Register } from 'claude-code'
 
-import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered } from './broker'
+import { NOT_VERIFIED, createBroker, head, heldPassword, isListed, onAnswer, onApprove, onForget, onGone, onPassword, onRunEnd, onSaved, onStored, onTick, onUnaskable, onUndelivered, promote } from './broker'
 import type { Reply, Run } from './broker'
 import { classify } from './classify'
 import type { Found } from './classify'
@@ -31,11 +31,12 @@ type Io = {
   read: (path: string) => Promise<string>
   fdTargets: (pid: number) => Promise<string[]>
   now: () => Promise<number>
+  sleep: (ms: number) => Promise<void>
   agents: () => Promise<AgentInfo[]>
   setView: (view: PromptView | null, now: number) => Promise<void>
   open: (view: PromptView) => Promise<boolean>
   close: () => Promise<void>
-  // Whether a question asked now can be withdrawn, and has a reason to be (docs/spec.md § Approval dialog).
+  // Whether a question asked now can be withdrawn (docs/spec.md § Approval dialog).
   canWithdraw: () => Promise<boolean>
   // Undefined when it gave no answer. Aborting `signal` takes the dialog down.
   ask: (question: string, options: { options: string[]; header: string }, signal: AbortSignal | undefined) => Promise<string | undefined>
@@ -68,11 +69,15 @@ const told = new Set<string | undefined>()
 // The prompt the pane shows and since when it has been open, and the approve prompt last put to the user.
 let shown: { id: number; at: number } | undefined
 let askedPromptId: number | undefined
-// What withdraws each approval dialog now up. One still open this long after Claude's turn has ended is asked again.
-const asking = new Set<AbortController>()
+// What withdraws each approval dialog now up, by its request's id.
+const asking = new Map<number, AbortController>()
+// On Remote Control, a dialog open this long after Claude's turn has ended is asked again.
 const REASK_MS = 1000
-// A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its pane opened is ignored.
+// A key meant for whatever had the keyboard before can't approve: an Approve sooner than this after its pane opened is
+// ignored, and no dialog follows one that doorman closed any sooner.
 const SETTLE_MS = 500
+// When doorman last closed a dialog whose request had ended.
+let closedAt = -Infinity
 // The sudo last approved in the pane, which stays open for the password that sudo may ask for next:
 // closed, only the person could open it again in a narrow terminal. A sudo that needs none says so
 // only by ending, so not for longer than LINGER_MS.
@@ -216,6 +221,12 @@ const syncUi = async () => {
   // From here to setView nothing is awaited: runs overlap, and one deciding on what it read before
   // the queue changed could close the pane of a request that came since.
   const prompt = head(broker)
+  // Only the head is ever asked about, so a dialog for any other request has outlived it.
+  for (const [id, up] of asking) {
+    if (id === prompt?.id) continue
+    up.abort()
+    closedAt = now
+  }
   const lock = prompt?.lock
   const view: PromptView | null =
     prompt === undefined
@@ -273,23 +284,26 @@ const subagentsOf = async (runs: readonly Run[]): Promise<(Subagent | undefined)
   })
 }
 
-// Asks until there is an answer: a question withdrawn as Claude's turn ended is asked again, unless its request has ended.
+// Asks until there is an answer or the request has ended: a question withdrawn as Claude's turn ended is asked again.
 const askUntilAnswered = async (promptId: number, question: string, options: ReturnType<typeof askOptions>) => {
   if (io === undefined) return { isWithdrawn: true }
   const canWithdraw = await io.canWithdraw().catch(() => false)
-  do {
+  const settling = closedAt + SETTLE_MS - (await io.now())
+  if (settling > 0) await io.sleep(settling)
+  // Nothing is awaited between this check and the question: syncUi closes only a dialog that is already up.
+  while (head(broker)?.id === promptId) {
     const up = new AbortController()
-    if (canWithdraw) asking.add(up)
+    if (canWithdraw) asking.set(promptId, up)
     const answer = await io.ask(question, options, canWithdraw ? up.signal : undefined).catch(() => undefined)
-    asking.delete(up)
+    asking.delete(promptId)
     if (answer !== undefined || !up.signal.aborted) return { answer }
-  } while (head(broker)?.id === promptId)
+  }
   return { isWithdrawn: true }
 }
 
 // Approval is Claude Code's own question dialog: it takes the keyboard by itself and
-// reaches Remote Control (docs/gotchas.md § Mod API). It can outlast its request, and an
-// answer then does nothing. Other's text is the deny note; a dismissal denies.
+// reaches Remote Control (docs/gotchas.md § Mod API). One that can't be withdrawn can outlast its
+// request, and an answer then does nothing. Other's text is the deny note; a dismissal denies.
 // A dismissal and a dialog that couldn't be shown both give no answer, told apart only by their message.
 const askApproval = async (view: PromptView, runs: readonly Run[], now: number) => {
   if (io === undefined) return
@@ -314,7 +328,7 @@ const cmdlineOf = async (pid: number) => {
   }
 }
 
-// Drops what's held for each sudo, and each request, whose process has gone (onGone).
+// Drops what's held for each sudo, and each request, whose process has gone (onGone). Call syncUi after it.
 const dropGone = async () => {
   if (io === undefined) return
   for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys(), ...broker.queue.map(one => one.pid)])) {
@@ -322,8 +336,7 @@ const dropGone = async () => {
     if (sending.has(broker.sent.get(pid)?.fifo ?? '')) continue
     if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
   }
-  // Not left to syncUi: at the end of a Bash call none may follow, and the tick then has nothing to run for.
-  syncKeyring()
+  promote(broker, await io.now())
 }
 
 const endCall = async (id: string, now: number) => {
@@ -503,6 +516,7 @@ export const register: Register = (on, options) => {
         return targets
       },
       now: () => $.clock.now(),
+      sleep: ms => $.clock.sleep(ms),
       agents: () => $.agent.list(),
       setView: async (view, now) => {
         await update($, nowState, () => now)
@@ -519,8 +533,8 @@ export const register: Register = (on, options) => {
         void $.ui.focus({ requestId: PANE, key: focusKey(view) }).catch(() => undefined)
         return opened.isPlaced
       },
-      // Set while Remote Control is on. Unlike $.ui.ask, $.agent.call needs the tool in the main loop's list.
-      canWithdraw: async () => (await $.env.get('CLAUDE_CODE_BRIDGE_SESSION_ID')) !== undefined && (await $.tool.list()).some(tool => tool.name === 'AskUserQuestion'),
+      // Unlike $.ui.ask, $.agent.call needs the tool in the main loop's list.
+      canWithdraw: async () => (await $.tool.list()).some(tool => tool.name === 'AskUserQuestion'),
       ask: async (question, options, signal) => {
         if (signal === undefined) return $.ui.ask(question, options)
         const input = { questions: [{ question, header: options.header, multiSelect: false, options: options.options.map(label => ({ label, description: '' })) }] }
@@ -624,7 +638,11 @@ export const register: Register = (on, options) => {
       call.isBackground = (e.tool === 'Monitor' ? result?.taskId : result?.backgroundTaskId) !== undefined
       if (call.isBackground || answered.deny !== undefined) return answered
       // An approved sudo of this call has gone by now, which tells whether it ran.
-      if (broker.verdicts.get(e.tool_use_id)?.kind === 'approved') await dropGone()
+      if (broker.verdicts.get(e.tool_use_id)?.kind === 'approved') {
+        await dropGone()
+        // endCall may find nothing left to end, and the tick nothing to run for.
+        await syncUi()
+      }
       const notes = notesAfter(e.tool_use_id, e.agentId, answered.text ?? '')
       return notes.length === 0 ? answered : { ...answered, context: [...(answered.context ?? []), ...notes] }
     } finally {
@@ -636,8 +654,9 @@ export const register: Register = (on, options) => {
   // keeps one asked after it. The wait lets the app finish with the turn first.
   on('turn.complete', async ($, e, next) => {
     const completed = await next(e)
-    const open = [...asking]
-    if (e.agentId === undefined && open.length > 0) $.clock.after(REASK_MS, () => open.forEach(up => up.abort()))
+    // Set while Remote Control is on. Elsewhere asking again would only lose what is typed under Other.
+    const isRemote = (await $.env.get('CLAUDE_CODE_BRIDGE_SESSION_ID')) !== undefined
+    if (e.agentId === undefined && isRemote) $.clock.after(REASK_MS, () => asking.forEach(up => up.abort()))
     return completed
   })
 

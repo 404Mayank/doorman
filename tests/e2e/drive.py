@@ -288,7 +288,7 @@ def approval_timeout():
     ask("sudo id")
     question()
     result("doorman: nobody answered the approval question in time", without=["uid=0"])
-    see("This request has ended")
+    wait(lambda: "Run as root?" not in screen(), "end of the dialog")
 
 
 def listener_file():
