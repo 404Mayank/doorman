@@ -155,6 +155,9 @@ const syncKeyring = () => {
   }
 }
 
+// The FIFOs a password is on its way to. Until that has ended, nothing tells whether its sudo got it.
+const sending = new Set<string>()
+
 const send = async (replies: readonly Reply[]) => {
   if (io === undefined || context === undefined) return
   const { run, warn } = io
@@ -166,11 +169,11 @@ const send = async (replies: readonly Reply[]) => {
       await reply(one.fifo, one.text)
       continue
     }
+    sending.add(one.fifo)
     const fault = await channelFault(one.fifo, one.pid)
-    if (fault === undefined) {
-      if ((await reply(one.fifo, one.text, one.pid))?.exitCode !== 0) onUndelivered(broker, one.fifo)
-      continue
-    }
+    if (fault === undefined && (await reply(one.fifo, one.text, one.pid))?.exitCode !== 0) onUndelivered(broker, one.fifo)
+    sending.delete(one.fifo)
+    if (fault === undefined) continue
     // Before the deny: it makes the helper kill sudo, which must not read as acceptance.
     const note = `doorman: the password was not sent, because ${fault}. sudo was stopped. Don't retry: tell the user.`
     onUndelivered(broker, one.fifo, note)
@@ -204,7 +207,7 @@ const syncUi = async () => {
   if (io === undefined) return
   syncKeyring()
   const now = await io.now()
-  // From here to setView nothing is awaited: runs overlap, and one acting on what it read before
+  // From here to setView nothing is awaited: runs overlap, and one deciding on what it read before
   // the queue changed could close the pane of a request that came since.
   const prompt = head(broker)
   const lock = prompt?.lock
@@ -245,7 +248,8 @@ const syncUi = async () => {
     shown = inPane === undefined ? undefined : { id: inPane.id, at: Infinity }
   }
   await io.setView(view, now)
-  if (isChanged) {
+  // Unless a later run has decided otherwise meanwhile.
+  if (isChanged && shown?.id === inPane?.id) {
     await (inPane === undefined ? io.close() : io.open(inPane))
     if (inPane !== undefined && shown?.id === inPane.id) shown.at = await io.now()
   }
@@ -293,6 +297,8 @@ const cmdlineOf = async (pid: number) => {
 const dropGone = async () => {
   if (io === undefined) return
   for (const pid of new Set([...broker.plans.keys(), ...broker.sent.keys(), ...broker.queue.map(one => one.pid)])) {
+    // Left to a later tick: gone before its password arrived, it accepted nothing.
+    if (sending.has(broker.sent.get(pid)?.fifo ?? '')) continue
     if ((await parentOf(pid, io.read)) === undefined) onGone(broker, pid, broker.sent.has(pid) ? await lockNow(await io.now()) : undefined)
   }
   // Not left to syncUi: at the end of a Bash call none may follow, and the tick then has nothing to run for.

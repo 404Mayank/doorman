@@ -52,6 +52,8 @@ type World = {
   faillockAfter?: Promise<void>
   ptraceScope?: string
   holders?: string
+  /** The scan for who holds the FIFO answers only once this resolves. */
+  scanAfter?: Promise<void>
   /** Pids doorman sent `kill -KILL`. */
   killed?: number[]
   /** The keyring's saved password. */
@@ -149,6 +151,7 @@ const stubCommon = (on: Parameters<TestBody>[1], world: World, onReply: (fifo: s
       return ran('')
     }
     // By default only the helper, whose pid names its FIFO.
+    if (e.argv[0]?.endsWith('/bin/doorman-holders')) await world.scanAfter
     if (e.argv[0]?.endsWith('/bin/doorman-holders')) return ran(world.holders ?? `${/r\.(\d+)\./.exec(e.argv[1] ?? '')?.[1]}\n`)
     if (e.argv[0] === 'secret-tool') {
       const [, verb = ''] = e.argv
@@ -805,6 +808,24 @@ describe('the saved password (rememberAcrossSessions)', () => {
     expect(world.saved).toBe('pw')
   })
 
+  for (const [how, faulty] of [['another process holds its FIFO', { holders: '50\n77\n' }], ['it could not be written', { isDeliveryBroken: true }]] as const) {
+    test(`one whose sudo died before it arrived is not saved, when ${how}`, on_, async ($, on) => {
+      let endCall = () => {}
+      let scan = () => {}
+      const world = flowWorld({ answers: [APPROVE], ...faulty, callEnds: new Promise<void>(resolve => void (endCall = resolve)), scanAfter: new Promise<void>(resolve => void (scan = resolve)) })
+      await asked($, on, world)
+      await typePassword($, 'pw')
+      world.gone.add(10).add(50)
+      endCall()
+      await settle()
+      await world.clock?.advance(1000)
+      scan()
+      await settle()
+      await world.clock?.advance(2000)
+      expect(world.saved).toBeUndefined()
+    })
+  }
+
   test('the saved one is offered and sent, with no pane, whatever ptrace_scope says', on_, async ($, on) => {
     const world = flowWorld({ answers: [APPROVE], saved: 'saved', ptraceScope: '0\n' })
     await asked($, on, world)
@@ -1178,6 +1199,29 @@ describe('a sudo that matches no call of Claude\'s, such as a `!` command\'s', (
     let draw = () => {}
     drawAfter = new Promise(resolve => void (draw = resolve))
     await press($, 'approve-1')
+    expect(world.opened).toHaveLength(2)
+    draw()
+    await settle()
+    expect(world.closes).toBe(before)
+  })
+  test('a pane that opens for the next request is not closed by the answer to the one before', async ($, on) => {
+    let again = () => {}
+    const world = newWorld({ again: new Promise<void>(resolve => void (again = resolve)) })
+    let drawAfter: Promise<void> | undefined
+    on('state.set', { plugin: 'doorman', key: 'prompt' }, async (_, e, next) => {
+      const held = drawAfter
+      drawAfter = undefined
+      await held
+      return next(e)
+    })
+    await unmatched($, on, world)
+    await world.clock?.advance(500)
+    const before = world.closes
+    let draw = () => {}
+    drawAfter = new Promise(resolve => void (draw = resolve))
+    await press($, 'deny-1')
+    again()
+    await settle()
     expect(world.opened).toHaveLength(2)
     draw()
     await settle()
